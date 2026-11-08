@@ -29,7 +29,7 @@ python3 -m http.server 8000
 
 1. Auf [supabase.com](https://supabase.com) ein Projekt anlegen (oder ein bestehendes nehmen).
 2. **SQL Editor → New query** → Inhalt von `supabase/schema.sql` einfügen → **Run**. Das legt die Tabelle `planner_state` mit Row Level Security an (jeder sieht nur seine eigenen Daten) und aktiviert den Live-Abgleich.
-3. **Project Settings → API**: „Project URL“ und den „anon public“-Key in `js/config.js` eintragen. Der anon-Key ist für das Frontend gedacht und darf öffentlich sein.
+3. **Project Settings → API Keys**: Den „Publishable key“ (`sb_publishable_…`) und die Project URL (Project Settings → Data API bzw. „Connect“) in `js/config.js` eintragen. Bei älteren Projekten funktioniert auch der „anon“-Key. Dieser Schlüssel ist fürs Frontend gedacht und darf öffentlich sein – den „Secret key“ bzw. „service_role“ dagegen niemals eintragen.
 4. **Authentication → URL Configuration**: Als „Site URL“ die Netlify-Adresse eintragen (z. B. `https://dein-planer.netlify.app`), damit der Bestätigungslink aus der Registrierungs-Mail dorthin führt.
 5. In der App unter **Mehr → Konto** ein Konto erstellen, Mail bestätigen, anmelden. Auf dem zweiten Gerät mit denselben Daten anmelden.
 

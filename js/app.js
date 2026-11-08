@@ -342,8 +342,8 @@
         if (j < 0 || j >= NUM_DAYS) return;
         const o = getMeal(state.days[j].haupt);
         if (!o || o.id === meal.id) { if (o) out.push({ t: `gleiches Gericht am ${lbl}`, bad: true }); return; }
-        if (o.carb && o.carb.trim().toLowerCase() === meal.carb.trim().toLowerCase()) out.push({ t: `${meal.carb} wie am ${lbl}`, bad: true });
-        if (o.protein && o.protein.trim().toLowerCase() === meal.protein.trim().toLowerCase()) out.push({ t: `${meal.protein} wie am ${lbl}`, bad: true });
+        if (o.carb && N.sourceKey(o.carb) === N.sourceKey(meal.carb)) out.push({ t: `${meal.carb} wie am ${lbl}`, bad: true });
+        if (o.protein && N.sourceKey(o.protein) === N.sourceKey(meal.protein)) out.push({ t: `${meal.protein} wie am ${lbl}`, bad: true });
       });
     }
     const other = slot === 'haupt' ? 'neben' : 'haupt';
@@ -607,8 +607,8 @@
     body.innerHTML = `
       <label class="field"><span>Name</span><input name="name" required placeholder="z. B. Hähnchen-Reis-Bowl" value="${esc(m ? m.name : '')}"></label>
       <div class="field-row">
-        <label class="field"><span>Hauptkohlenhydratquelle</span><input name="carb" required list="dlCarb" placeholder="z. B. Reis" value="${esc(m ? m.carb : '')}"></label>
-        <label class="field"><span>Proteinquelle</span><input name="protein" required list="dlProt" placeholder="z. B. Hähnchen" value="${esc(m ? m.protein : '')}"></label>
+        <label class="field"><span>Hauptkohlenhydratquelle</span><input name="carb" list="dlCarb" placeholder="wird aus Zutaten erkannt" value="${esc(m ? m.carb : '')}"><span class="src-hint" data-hint="carb"></span></label>
+        <label class="field"><span>Proteinquelle</span><input name="protein" list="dlProt" placeholder="wird aus Zutaten erkannt" value="${esc(m ? m.protein : '')}"><span class="src-hint" data-hint="protein"></span></label>
       </div>
       <datalist id="dlCarb">${carbs.map(c => `<option value="${esc(c)}">`).join('')}</datalist>
       <datalist id="dlProt">${prots.map(c => `<option value="${esc(c)}">`).join('')}</datalist>
@@ -630,8 +630,44 @@
       <label class="field"><span>Notizen <em>optional</em></span><textarea name="notes" rows="2" placeholder="Variationen, Tipps …">${esc(m ? m.notes : '')}</textarea></label>`;
     const F = body.elements;
     const live = $('.live-nutri', body);
+    // Hauptquellen aus Zutaten ableiten: leere Felder werden automatisch befüllt,
+    // bei eigener abweichender Eingabe erscheint nur ein Vorschlag.
+    const auto = { carb: !F.carb.value.trim(), protein: !F.protein.value.trim() };
+    let derived = { carb: null, protein: null };
+    function preferExisting(label, field) {
+      const hit = state.meals.find(x => x[field] && N.sourceKey(x[field]) === N.sourceKey(label));
+      return hit ? hit[field] : label;
+    }
+    function updSources(ings) {
+      const d = N.deriveSources(ings);
+      ['carb', 'protein'].forEach(fld => {
+        derived[fld] = d[fld] ? preferExisting(d[fld].label, fld) : null;
+        const input = F[fld], hint = $(`[data-hint="${fld}"]`, body);
+        if (auto[fld]) {
+          input.value = derived[fld] || '';
+          input.classList.toggle('is-auto', !!derived[fld]);
+          hint.innerHTML = derived[fld] ? `${icon('i-spark')}aus Zutaten erkannt` : '';
+        } else if (derived[fld] && N.sourceKey(derived[fld]) !== N.sourceKey(input.value)) {
+          hint.innerHTML = `${icon('i-spark')}Laut Zutaten eher <button type="button" class="link" data-apply="${fld}">${esc(derived[fld])}</button>`;
+        } else hint.innerHTML = '';
+      });
+    }
+    ['carb', 'protein'].forEach(fld => F[fld].addEventListener('input', () => {
+      auto[fld] = !F[fld].value.trim();
+      F[fld].classList.remove('is-auto');
+      updSources(F.ingredients.value.split('\n').map(N.parseIngredientLine).filter(Boolean));
+    }));
+    body.addEventListener('click', e => {
+      const b = e.target.closest('[data-apply]');
+      if (!b) return;
+      const fld = b.dataset.apply;
+      F[fld].value = derived[fld]; auto[fld] = true;
+      updSources(F.ingredients.value.split('\n').map(N.parseIngredientLine).filter(Boolean));
+    });
+
     function updLive() {
       const ings = F.ingredients.value.split('\n').map(N.parseIngredientLine).filter(Boolean);
+      updSources(ings);
       const servings = Math.max(1, parseInt(F.servings.value, 10) || 1);
       if (!ings.length) { live.innerHTML = ''; return; }
       const n = N.computeNutrition({ ingredients: ings, servings });
@@ -655,7 +691,7 @@
       const req = ['name', 'carb', 'protein'];
       let bad = null;
       req.forEach(k => { const el = f[k]; el.classList.toggle('is-invalid', !el.value.trim()); if (!el.value.trim() && !bad) bad = el; });
-      if (bad) { bad.focus(); toast('Bitte Name, Kohlenhydrat- und Proteinquelle ausfüllen.'); return; }
+      if (bad) { bad.focus(); toast(bad.name === 'name' ? 'Bitte einen Namen eingeben.' : 'Quelle nicht erkannt – bitte von Hand eintragen oder Zutaten mit Mengen ergänzen.'); return; }
       const meal = normalizeMeal({
         id: m ? m.id : uid(),
         name: f.name.value.trim(), carb: f.carb.value.trim(), protein: f.protein.value.trim(),
@@ -790,6 +826,12 @@
     if (!Sync.isConfigured()) {
       card.innerHTML = `<h2 class="card__title">Konto &amp; Synchronisierung</h2>
         <p class="card__text">Die Cloud-Synchronisierung ist noch nicht eingerichtet. Trage die Supabase-URL und den anon-Key in <code>js/config.js</code> ein und führe <code>supabase/schema.sql</code> einmal aus – die Anleitung steht in der README. Bis dahin wird alles nur auf diesem Gerät gespeichert.</p>`;
+      return;
+    }
+    if (Sync.configError()) {
+      card.innerHTML = `<h2 class="card__title">Konto &amp; Synchronisierung</h2>
+        <div class="callout callout--warn">${icon('i-warn')}<span>${esc(Sync.configError())}</span></div>
+        <p class="card__text">Zu finden in Supabase unter <strong>Project Settings › API Keys</strong>. Danach <code>js/config.js</code> korrigieren und neu hochladen.</p>`;
       return;
     }
     const u = Sync.user;
