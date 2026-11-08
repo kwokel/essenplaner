@@ -1,0 +1,982 @@
+/* ==========================================================
+   Essenplaner – App / Oberfläche
+   ========================================================== */
+(function () {
+  'use strict';
+
+  const N = window.EPNutrition;
+  const P = window.EPPlanner;
+  const Sync = window.EPSync;
+
+  const STORAGE_KEY = 'essenplaner_v2';
+  const OLD_KEY = 'essenplaner_v1';
+  const UI_KEY = 'essenplaner_ui';
+  const NUM_DAYS = 21;
+  const DAY_FULL = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
+  const DAY_SHORT = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
+  const SLOT_LABEL = { haupt: 'Hauptmahlzeit', neben: 'Nebenmahlzeit' };
+  const SLOT_SHORT = { haupt: 'Haupt', neben: 'Neben' };
+  const TYPE_LABEL = { beide: 'Haupt & Neben', haupt: 'Hauptmahlzeit', neben: 'Nebenmahlzeit' };
+  const PLURAL = { Dose: 'Dosen', Zehe: 'Zehen', Scheibe: 'Scheiben', Tasse: 'Tassen', Prise: 'Prisen', Stange: 'Stangen', Zweig: 'Zweige' };
+
+  const $ = (sel, el) => (el || document).querySelector(sel);
+  const $$ = (sel, el) => Array.from((el || document).querySelectorAll(sel));
+  const esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-3);
+  const fmtNum = n => Math.round(n).toLocaleString('de-DE');
+  const icon = (id, cls) => `<svg class="${cls || 'ico'}" aria-hidden="true"><use href="#${id}"/></svg>`;
+
+  /* =========================================================
+     State
+     ========================================================= */
+  function emptyDays() { return Array.from({ length: NUM_DAYS }, () => ({ haupt: null, neben: null, note: '' })); }
+  function defaultState() {
+    return { version: 2, updatedAt: 0, meals: [], days: emptyDays(), shopping: {}, settings: { persons: 2 } };
+  }
+  function normalizeMeal(m) {
+    return {
+      id: m.id || uid(),
+      name: String(m.name || 'Ohne Namen'),
+      carb: String(m.carb || ''),
+      protein: String(m.protein || ''),
+      type: ['beide', 'haupt', 'neben'].includes(m.type) ? m.type : 'beide',
+      servings: Math.max(1, parseInt(m.servings, 10) || 2),
+      time: m.time ? parseInt(m.time, 10) || null : null,
+      ingredients: Array.isArray(m.ingredients)
+        ? m.ingredients.map(x => typeof x === 'string' ? N.parseIngredientLine(x) : x).filter(Boolean)
+        : [],
+      steps: Array.isArray(m.steps) ? m.steps.map(String).filter(s => s.trim()) : [],
+      notes: String(m.notes || '')
+    };
+  }
+  function normalizeState(s) {
+    const st = defaultState();
+    if (!s || typeof s !== 'object') return st;
+    st.updatedAt = s.updatedAt || 0;
+    st.meals = Array.isArray(s.meals) ? s.meals.map(normalizeMeal) : [];
+    if (Array.isArray(s.days)) {
+      for (let i = 0; i < NUM_DAYS; i++) {
+        const d = s.days[i] || {};
+        st.days[i] = { haupt: d.haupt || null, neben: d.neben || null, note: d.note || '' };
+      }
+    }
+    st.shopping = s.shopping && typeof s.shopping === 'object' ? s.shopping : {};
+    st.settings = Object.assign({ persons: 2 }, s.settings || {});
+    return st;
+  }
+  function loadState() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) return normalizeState(JSON.parse(raw));
+      const old = localStorage.getItem(OLD_KEY);
+      if (old) { // Übernahme aus Version 1
+        const st = normalizeState(JSON.parse(old));
+        st.updatedAt = Date.now();
+        return st;
+      }
+    } catch (e) { console.error('Laden fehlgeschlagen', e); }
+    return defaultState();
+  }
+
+  let state = loadState();
+  let ui = Object.assign({ view: 'plan', week: 0, shopWeek: 0, recipeFilter: 'alle' }, (() => { try { return JSON.parse(localStorage.getItem(UI_KEY)) || {}; } catch (e) { return {}; } })());
+  let undoDays = null;
+
+  function persistLocal() { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
+  function save() {
+    state.updatedAt = Date.now();
+    persistLocal();
+    Sync.schedulePush();
+  }
+  function saveUi() { localStorage.setItem(UI_KEY, JSON.stringify(ui)); }
+
+  const mealMap = () => new Map(state.meals.map(m => [m.id, m]));
+  const getMeal = id => state.meals.find(m => m.id === id) || null;
+  const usageCount = id => state.days.reduce((n, d) => n + (d.haupt === id ? 1 : 0) + (d.neben === id ? 1 : 0), 0);
+
+  // Nährwerte mit kleinem Cache
+  const nutriCache = new Map();
+  function nutrition(meal) {
+    const sig = JSON.stringify([meal.ingredients, meal.servings]);
+    const c = nutriCache.get(meal.id);
+    if (c && c.sig === sig) return c.val;
+    const val = N.computeNutrition(meal);
+    nutriCache.set(meal.id, { sig, val });
+    return val;
+  }
+
+  function fmtIng(ing, factor) {
+    const f = factor || 1;
+    const hasAmt = ing.amount !== null && ing.amount !== undefined;
+    const amtNum = hasAmt ? ing.amount * f : null;
+    let u0 = ing.unit, n0 = amtNum;
+    if (hasAmt && u0 === 'g' && n0 >= 1000) { u0 = 'kg'; n0 = Math.round(n0 / 100) / 10; }
+    if (hasAmt && u0 === 'ml' && n0 >= 1000) { u0 = 'l'; n0 = Math.round(n0 / 100) / 10; }
+    const amt = hasAmt ? N.formatAmount(n0, u0) : '';
+    const unit = u0 !== ing.unit ? u0 : ing.unit && hasAmt && amtNum > 1 && PLURAL[ing.unit] ? PLURAL[ing.unit] : ing.unit;
+    return { amt: [amt, unit].filter(Boolean).join(' '), name: ing.name };
+  }
+
+  const tagsHtml = m => `<span class="tags">${m.carb ? `<span class="tag tag--carb">${esc(m.carb)}</span>` : ''}${m.protein ? `<span class="tag tag--protein">${esc(m.protein)}</span>` : ''}</span>`;
+
+  /* =========================================================
+     Navigation
+     ========================================================= */
+  function setView(v, push) {
+    if (!['plan', 'rezepte', 'einkauf', 'mehr'].includes(v)) v = 'plan';
+    ui.view = v; saveUi();
+    $('#app').dataset.view = v;
+    $$('[data-nav]').forEach(b => b.classList.toggle('is-active', b.dataset.nav === v));
+    if (push !== false && location.hash !== '#' + v) history.replaceState(null, '', '#' + v);
+    window.scrollTo(0, 0);
+  }
+  document.addEventListener('click', e => {
+    const b = e.target.closest('[data-nav]');
+    if (b) setView(b.dataset.nav);
+  });
+  window.addEventListener('hashchange', () => setView(location.hash.slice(1), false));
+
+  /* =========================================================
+     Plan
+     ========================================================= */
+  function renderWeekSeg(el, active, onPick) {
+    el.innerHTML = [0, 1, 2].map(w => `<button role="tab" data-w="${w}" class="${w === active ? 'is-active' : ''}" aria-selected="${w === active}"><span class="hide-mobile">Woche </span><span class="show-mobile">W</span>${w + 1}</button>`).join('');
+    el.onclick = e => { const b = e.target.closest('[data-w]'); if (b) onPick(+b.dataset.w); };
+  }
+
+  function renderPlan() {
+    renderWeekSeg($('#weekSeg'), ui.week, w => { ui.week = w; saveUi(); renderPlan(); });
+    const hl = P.computeHighlights(state.days, state.meals);
+    const map = mealMap();
+    const start = ui.week * 7;
+
+    // Wochen-Zusammenfassung
+    let issues = 0, kcal = 0, prot = 0, daysWithFood = 0;
+    for (let i = start; i < start + 7; i++) {
+      if (hl[i].severity !== 'none') issues++;
+      let dk = 0, dp = 0, any = false;
+      ['haupt', 'neben'].forEach(s => {
+        const m = state.days[i][s] ? map.get(state.days[i][s]) : null;
+        if (m) { const n = nutrition(m); if (n.hasData) { dk += n.perServing.kcal; dp += n.perServing.p; any = true; } }
+      });
+      if (any) { kcal += dk; prot += dp; daysWithFood++; }
+    }
+    const filled = state.days.slice(start, start + 7).filter(d => d.haupt || d.neben).length;
+    let sum = '';
+    if (filled === 0) sum = `<span class="pill pill--muted">Noch leer</span>`;
+    else if (issues === 0) sum = `<span class="pill pill--ok">${icon('i-check')}Keine Wiederholungen</span>`;
+    else sum = `<span class="pill pill--warn">${icon('i-warn')}${issues} ${issues === 1 ? 'Tag' : 'Tage'} markiert</span>`;
+    if (daysWithFood) sum += `<span class="pill pill--muted" title="Durchschnitt der geplanten Tage, je 1 Portion Haupt- + Nebenmahlzeit">Ø ${fmtNum(kcal / daysWithFood)} kcal · ${fmtNum(prot / daysWithFood)} g Protein</span>`;
+    $('#weekSummary').innerHTML = sum;
+
+    // Tage
+    const grid = $('#weekGrid');
+    grid.innerHTML = '';
+    for (let d = 0; d < 7; d++) grid.insertAdjacentHTML('beforeend', dayHtml(start + d, hl[start + d], map));
+    renderDrawer();
+  }
+
+  function dayHtml(i, h, map) {
+    const day = state.days[i];
+    const sevClass = h.severity === 'red' ? ' day--red' : h.severity === 'yellow' ? ' day--yellow' : '';
+    let chip = '';
+    if (h.severity !== 'none') {
+      const reasons = [...new Map(h.reasons.map(r => [r.label, r])).values()].map(r => `${r.label} (${r.len} Tage in Folge)`).join(' · ');
+      chip = `<button class="streak streak--${h.severity}" data-reason="${esc(reasons)}" title="${esc(reasons)}">${icon('i-warn')}${h.severity === 'red' ? '3×+' : '2×'}</button>`;
+    }
+    const note = day.note
+      ? `<button class="day__note has-note" data-note="${i}">${icon('i-note')}<span>${esc(day.note)}</span></button>`
+      : `<button class="day__note" data-note="${i}" aria-label="Notiz hinzufügen">${icon('i-note')}<span>Notiz</span></button>`;
+    return `<article class="day${sevClass}" data-day="${i}">
+      <header class="day__head">
+        <span class="day__name"><span class="hide-mobile">${DAY_FULL[i % 7]}</span><span class="show-mobile">${DAY_SHORT[i % 7]}</span></span>
+        ${chip}
+      </header>
+      <div class="day__slots">${slotHtml(i, 'haupt', map)}${slotHtml(i, 'neben', map)}</div>
+      ${note}
+    </article>`;
+  }
+
+  function slotHtml(i, slot, map) {
+    const id = state.days[i][slot];
+    const m = id ? map.get(id) : null;
+    if (m) {
+      return `<div class="slot slot--filled" data-day="${i}" data-slot="${slot}">
+        <span class="slot__label">${SLOT_SHORT[slot]}</span>
+        <div class="slot-card" role="button" tabindex="0" draggable="true" data-open="${m.id}" data-day="${i}" data-slot="${slot}">
+          <span class="slot-card__name">${esc(m.name)}</span>${tagsHtml(m)}
+        </div>
+      </div>`;
+    }
+    return `<div class="slot slot--empty" data-day="${i}" data-slot="${slot}">
+      <span class="slot__label">${SLOT_SHORT[slot]}</span>
+      <button class="slot-add" data-pick="${i}" data-slot="${slot}">${icon('i-plus')}<span>Hinzufügen</span></button>
+    </div>`;
+  }
+
+  // Klicks im Wochenraster
+  $('#weekGrid').addEventListener('click', e => {
+    const pick = e.target.closest('[data-pick]');
+    if (pick) return openPicker(+pick.dataset.pick, pick.dataset.slot);
+    const open = e.target.closest('[data-open]');
+    if (open) return openRecipe(open.dataset.open, { day: +open.dataset.day, slot: open.dataset.slot });
+    const note = e.target.closest('[data-note]');
+    if (note) return editNote(+note.dataset.note, note);
+    const streak = e.target.closest('[data-reason]');
+    if (streak) return toast(streak.dataset.reason);
+  });
+
+  $('#weekGrid').addEventListener('keydown', e => {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.slot-card')) { e.preventDefault(); e.target.click(); }
+  });
+
+  function editNote(i, btn) {
+    const ta = document.createElement('textarea');
+    ta.className = 'note-edit';
+    ta.value = state.days[i].note || '';
+    ta.placeholder = 'Notiz für diesen Tag …';
+    ta.rows = 2;
+    btn.replaceWith(ta);
+    ta.focus();
+    ta.addEventListener('input', () => { state.days[i].note = ta.value; save(); });
+    ta.addEventListener('blur', () => renderPlan());
+    ta.addEventListener('keydown', ev => { if (ev.key === 'Escape' || (ev.key === 'Enter' && !ev.shiftKey)) { ev.preventDefault(); ta.blur(); } });
+  }
+
+  /* ---------- Drag & Drop (Desktop) ---------- */
+  let drag = null;
+  function clearDragUi() { $$('.slot.is-over').forEach(el => el.classList.remove('is-over')); $('#drawer').classList.remove('is-remove'); }
+
+  document.addEventListener('dragstart', e => {
+    const card = e.target.closest('.slot-card, .drawer-item');
+    if (!card) return;
+    if (card.classList.contains('slot-card')) drag = { id: card.dataset.open, fromDay: +card.dataset.day, fromSlot: card.dataset.slot };
+    else drag = { id: card.dataset.id, fromDay: null, fromSlot: null };
+    e.dataTransfer.setData('text/plain', drag.id);
+    e.dataTransfer.effectAllowed = 'copyMove';
+    card.classList.add('is-dragging');
+  });
+  document.addEventListener('dragend', e => {
+    const card = e.target.closest && e.target.closest('.slot-card, .drawer-item');
+    if (card) card.classList.remove('is-dragging');
+    drag = null; clearDragUi();
+  });
+  $('#weekGrid').addEventListener('dragover', e => {
+    const slot = e.target.closest('.slot');
+    if (!slot || !drag) return;
+    if (!P.isCompatible(getMeal(drag.id), slot.dataset.slot)) return;
+    e.preventDefault();
+    $$('.slot.is-over').forEach(el => el !== slot && el.classList.remove('is-over'));
+    slot.classList.add('is-over');
+  });
+  $('#weekGrid').addEventListener('dragleave', e => {
+    const slot = e.target.closest('.slot');
+    if (slot && !slot.contains(e.relatedTarget)) slot.classList.remove('is-over');
+  });
+  $('#weekGrid').addEventListener('drop', e => {
+    const slot = e.target.closest('.slot');
+    if (!slot || !drag) return;
+    e.preventDefault();
+    const i = +slot.dataset.day, s = slot.dataset.slot;
+    if (!P.isCompatible(getMeal(drag.id), s)) return;
+    if (drag.fromDay !== null) {
+      if (drag.fromDay === i && drag.fromSlot === s) return;
+      // Tauschen statt überschreiben, wenn das Ziel belegt ist und das Ziel-Gericht in den Quell-Slot passt
+      const target = state.days[i][s];
+      state.days[drag.fromDay][drag.fromSlot] = target && P.isCompatible(getMeal(target), drag.fromSlot) ? target : null;
+    }
+    state.days[i][s] = drag.id;
+    drag = null; save(); renderPlan(); renderRecipes();
+  });
+  $('#drawer').addEventListener('dragover', e => {
+    if (!drag || drag.fromDay === null) return;
+    e.preventDefault(); $('#drawer').classList.add('is-remove');
+  });
+  $('#drawer').addEventListener('dragleave', e => { if (!$('#drawer').contains(e.relatedTarget)) $('#drawer').classList.remove('is-remove'); });
+  $('#drawer').addEventListener('drop', e => {
+    if (!drag || drag.fromDay === null) return;
+    e.preventDefault();
+    state.days[drag.fromDay][drag.fromSlot] = null;
+    drag = null; save(); renderPlan(); renderRecipes();
+  });
+
+  function renderDrawer() {
+    const q = ($('#drawerSearch').value || '').trim().toLowerCase();
+    const list = state.meals
+      .filter(m => !q || [m.name, m.carb, m.protein].join(' ').toLowerCase().includes(q))
+      .sort((a, b) => a.name.localeCompare(b.name, 'de'));
+    const el = $('#drawerList');
+    if (!state.meals.length) {
+      el.innerHTML = `<div class="empty-mini">Noch keine Rezepte.<button class="link" data-nav="rezepte">Zum Rezeptbuch</button></div>`;
+      return;
+    }
+    el.innerHTML = list.length ? list.map(m => `
+      <div class="drawer-item" draggable="true" data-id="${m.id}" title="${esc(TYPE_LABEL[m.type])}">
+        <span class="drawer-item__name">${esc(m.name)}</span>
+        <span class="drawer-item__meta">${tagsHtml(m)}${m.type !== 'beide' ? `<span class="type-dot" title="${esc(TYPE_LABEL[m.type])}">${m.type === 'haupt' ? 'H' : 'N'}</span>` : ''}</span>
+      </div>`).join('') : `<div class="empty-mini">Keine Treffer.</div>`;
+  }
+  $('#drawerSearch').addEventListener('input', renderDrawer);
+  $('#drawerList').addEventListener('click', e => { const it = e.target.closest('.drawer-item'); if (it) openRecipe(it.dataset.id); });
+
+  $('#btnClearWeek').addEventListener('click', async () => {
+    if (!await confirmDialog({ title: `Woche ${ui.week + 1} leeren?`, text: 'Alle Gerichte und Notizen dieser Woche werden entfernt. Die Rezepte bleiben erhalten.', ok: 'Leeren', danger: true })) return;
+    undoDays = state.days.map(d => Object.assign({}, d));
+    for (let i = ui.week * 7; i < ui.week * 7 + 7; i++) state.days[i] = { haupt: null, neben: null, note: '' };
+    save(); renderPlan(); renderRecipes();
+    toast('Woche geleert', { label: 'Rückgängig', fn: undo });
+  });
+
+  function undo() {
+    if (!undoDays) return;
+    state.days = undoDays; undoDays = null;
+    save(); renderPlan(); renderRecipes(); renderShop();
+    toast('Rückgängig gemacht');
+  }
+
+  /* ---------- Gericht für einen Slot auswählen ---------- */
+  function slotReasons(i, slot, meal) {
+    const out = [];
+    if (slot === 'haupt') {
+      [[i - 1, 'Vortag'], [i + 1, 'Folgetag']].forEach(([j, lbl]) => {
+        if (j < 0 || j >= NUM_DAYS) return;
+        const o = getMeal(state.days[j].haupt);
+        if (!o || o.id === meal.id) { if (o) out.push({ t: `gleiches Gericht am ${lbl}`, bad: true }); return; }
+        if (o.carb && o.carb.trim().toLowerCase() === meal.carb.trim().toLowerCase()) out.push({ t: `${meal.carb} wie am ${lbl}`, bad: true });
+        if (o.protein && o.protein.trim().toLowerCase() === meal.protein.trim().toLowerCase()) out.push({ t: `${meal.protein} wie am ${lbl}`, bad: true });
+      });
+    }
+    const other = slot === 'haupt' ? 'neben' : 'haupt';
+    if (state.days[i][other] === meal.id) out.push({ t: 'schon als ' + SLOT_SHORT[other] + ' am selben Tag', bad: true });
+    const uses = usageCount(meal.id) - (state.days[i][slot] === meal.id ? 1 : 0);
+    if (uses) out.push({ t: `${uses}× im Plan`, bad: false });
+    return out;
+  }
+
+  function openPicker(i, slot) {
+    const current = state.days[i][slot];
+    const ranked = P.rankCandidates(state.days, state.meals, i, slot);
+    const body = document.createElement('div');
+    body.innerHTML = `
+      <label class="search"><svg><use href="#i-search"/></svg><input type="search" placeholder="Rezept suchen …" class="picker-search"></label>
+      <p class="picker-hint">Sortiert nach Abwechslung – oben steht, was am besten passt.</p>
+      <div class="picker-list"></div>`;
+    const listEl = $('.picker-list', body);
+    function draw() {
+      const q = $('.picker-search', body).value.trim().toLowerCase();
+      const rows = ranked.filter(r => !q || [r.meal.name, r.meal.carb, r.meal.protein].join(' ').toLowerCase().includes(q));
+      if (!state.meals.length) { listEl.innerHTML = `<div class="empty-mini">Noch keine Rezepte vorhanden.</div>`; return; }
+      if (!rows.length) { listEl.innerHTML = `<div class="empty-mini">Keine passenden Rezepte${q ? '' : ' für diesen Slot'}.</div>`; return; }
+      listEl.innerHTML = rows.map((r, idx) => {
+        const reasons = slotReasons(i, slot, r.meal);
+        const bad = reasons.filter(x => x.bad);
+        let badge = '';
+        if (r.meal.id === current) badge = `<span class="badge badge--accent">aktuell</span>`;
+        else if (!bad.length && idx < 3) badge = `<span class="badge badge--ok">passt gut</span>`;
+        const n = nutrition(r.meal);
+        return `<button class="picker-row${r.meal.id === current ? ' is-current' : ''}" data-id="${r.meal.id}">
+          <span class="picker-row__main">
+            <span class="picker-row__name">${esc(r.meal.name)}</span>
+            ${tagsHtml(r.meal)}
+            ${reasons.length ? `<span class="picker-row__why">${reasons.map(x => `<span class="${x.bad ? 'why--bad' : ''}">${esc(x.t)}</span>`).join(' · ')}</span>` : ''}
+          </span>
+          <span class="picker-row__side">${badge}${n.hasData ? `<span class="muted-sm">${fmtNum(n.perServing.kcal)} kcal</span>` : ''}</span>
+        </button>`;
+      }).join('');
+    }
+    draw();
+    $('.picker-search', body).addEventListener('input', draw);
+    const foot = document.createElement('div');
+    foot.className = 'sheet__foot-inner';
+    foot.innerHTML = `${current ? `<button class="btn btn--ghost btn--danger" data-act="remove">${icon('i-trash')}Entfernen</button>` : '<span></span>'}
+      <button class="btn btn--ghost" data-act="new">${icon('i-plus')}Neues Rezept</button>`;
+    const sh = openSheet({ title: SLOT_LABEL[slot], subtitle: `${DAY_FULL[i % 7]}, Woche ${Math.floor(i / 7) + 1}`, body, foot, size: 'md' });
+    listEl.addEventListener('click', e => {
+      const row = e.target.closest('[data-id]');
+      if (!row) return;
+      state.days[i][slot] = row.dataset.id;
+      save(); sh.close(); renderPlan(); renderRecipes();
+    });
+    foot.addEventListener('click', e => {
+      const b = e.target.closest('[data-act]');
+      if (!b) return;
+      if (b.dataset.act === 'remove') { state.days[i][slot] = null; save(); sh.close(); renderPlan(); renderRecipes(); }
+      if (b.dataset.act === 'new') { sh.close(); openEditor(null, { assignTo: { day: i, slot } }); }
+    });
+    setTimeout(() => { if (window.matchMedia('(min-width: 821px)').matches) $('.picker-search', body).focus(); }, 50);
+  }
+
+  /* ---------- Automatisch füllen ---------- */
+  function openFill() {
+    const opt = { scope: 'week', mode: 'empty', haupt: true, neben: true };
+    const body = document.createElement('div');
+    body.className = 'fill';
+    const hauptN = state.meals.filter(m => P.isCompatible(m, 'haupt')).length;
+    const nebenN = state.meals.filter(m => P.isCompatible(m, 'neben')).length;
+    function draw() {
+      body.innerHTML = `
+        <p class="fill__intro">Verteilt deine Rezepte so, dass dieselbe Kohlenhydrat- oder Proteinquelle möglichst nicht an aufeinanderfolgenden Tagen auftaucht und Gerichte sich so selten wie möglich wiederholen.</p>
+        <div class="fill__group"><span class="fill__label">Zeitraum</span>
+          <div class="seg seg--full" data-k="scope"><button data-v="week" class="${opt.scope === 'week' ? 'is-active' : ''}">Woche ${ui.week + 1}</button><button data-v="all" class="${opt.scope === 'all' ? 'is-active' : ''}">Alle 3 Wochen</button></div></div>
+        <div class="fill__group"><span class="fill__label">Bestehende Einträge</span>
+          <div class="seg seg--full" data-k="mode"><button data-v="empty" class="${opt.mode === 'empty' ? 'is-active' : ''}">Behalten, nur Lücken füllen</button><button data-v="all" class="${opt.mode === 'all' ? 'is-active' : ''}">Alles neu planen</button></div></div>
+        <div class="fill__group"><span class="fill__label">Mahlzeiten</span>
+          <div class="checks">
+            <label class="check"><input type="checkbox" data-c="haupt" ${opt.haupt ? 'checked' : ''}><span>Hauptmahlzeit <em>(${hauptN} Rezepte)</em></span></label>
+            <label class="check"><input type="checkbox" data-c="neben" ${opt.neben ? 'checked' : ''}><span>Nebenmahlzeit <em>(${nebenN} Rezepte)</em></span></label>
+          </div></div>
+        ${hauptN < 4 && opt.haupt ? `<div class="callout callout--warn">${icon('i-warn')}<span>Mit ${hauptN} Rezept${hauptN === 1 ? '' : 'en'} für die Hauptmahlzeit lassen sich Wiederholungen kaum vermeiden. Mehr Rezepte = mehr Abwechslung.</span></div>` : ''}`;
+    }
+    draw();
+    body.addEventListener('click', e => {
+      const b = e.target.closest('[data-v]');
+      if (b) { opt[b.parentElement.dataset.k] = b.dataset.v; draw(); }
+    });
+    body.addEventListener('change', e => { const c = e.target.closest('[data-c]'); if (c) { opt[c.dataset.c] = c.checked; draw(); } });
+    const foot = document.createElement('div');
+    foot.className = 'sheet__foot-inner';
+    foot.innerHTML = `<button class="btn btn--ghost" data-act="cancel">Abbrechen</button><button class="btn btn--primary" data-act="go">${icon('i-spark')}Füllen</button>`;
+    const sh = openSheet({ title: 'Plan automatisch füllen', body, foot, size: 'sm' });
+    foot.addEventListener('click', e => {
+      const b = e.target.closest('[data-act]');
+      if (!b) return;
+      if (b.dataset.act === 'cancel') return sh.close();
+      const slots = ['haupt', 'neben'].filter(s => opt[s] && state.meals.some(m => P.isCompatible(m, s)));
+      if (!slots.length) { toast('Keine passenden Rezepte vorhanden.'); return; }
+      b.disabled = true; b.innerHTML = 'Plane …';
+      setTimeout(() => {
+        const indices = opt.scope === 'week' ? [...Array(7).keys()].map(d => ui.week * 7 + d) : [...Array(NUM_DAYS).keys()];
+        undoDays = state.days.map(d => Object.assign({}, d));
+        const res = P.autofill(state.days, state.meals, { indices, slots, overwrite: opt.mode === 'all' });
+        state.days = res.days.map((d, idx) => Object.assign({}, d, { note: state.days[idx].note }));
+        save(); sh.close(); renderPlan(); renderRecipes(); renderShop();
+        const hl = P.computeHighlights(state.days, state.meals);
+        const marked = indices.filter(i => hl[i].severity !== 'none').length;
+        toast(marked ? `Plan gefüllt · ${marked} Tag${marked === 1 ? '' : 'e'} ließen sich nicht ohne Wiederholung planen` : 'Plan gefüllt · keine Wiederholungen', { label: 'Rückgängig', fn: undo });
+      }, 30);
+    });
+  }
+  $('#btnFill').addEventListener('click', () => {
+    if (!state.meals.length) return emptyRecipesPrompt();
+    openFill();
+  });
+
+  async function emptyRecipesPrompt() {
+    const ok = await confirmDialog({ title: 'Noch keine Rezepte', text: 'Zum Füllen braucht der Planer Rezepte. Sollen ein paar Beispielrezepte geladen werden? Du kannst sie jederzeit ändern oder löschen.', ok: 'Beispiele laden', cancel: 'Selbst anlegen' });
+    if (ok) loadSeed(); else { setView('rezepte'); openEditor(null); }
+  }
+
+  /* =========================================================
+     Rezeptbuch
+     ========================================================= */
+  function renderRecipes() {
+    $$('#recipeFilter [data-filter]').forEach(b => b.classList.toggle('is-active', b.dataset.filter === ui.recipeFilter));
+    const q = ($('#recipeSearch').value || '').trim().toLowerCase();
+    const grid = $('#recipeGrid');
+    if (!state.meals.length) {
+      grid.innerHTML = `<div class="empty">
+        <svg class="empty__logo"><use href="#logo"/></svg>
+        <h2>Dein Rezeptbuch ist noch leer</h2>
+        <p>Lege Gerichte mit Zutaten und Arbeitsschritten an – daraus entstehen Plan, Nährwerte und Einkaufsliste.</p>
+        <div class="btn-row btn-row--center"><button class="btn btn--primary" data-empty="new">${icon('i-plus')}Erstes Rezept anlegen</button><button class="btn btn--ghost" data-empty="seed">Beispielrezepte laden</button></div>
+      </div>`;
+      return;
+    }
+    const list = state.meals
+      .filter(m => ui.recipeFilter === 'alle' || P.isCompatible(m, ui.recipeFilter))
+      .filter(m => !q || [m.name, m.carb, m.protein, m.ingredients.map(x => x.name).join(' ')].join(' ').toLowerCase().includes(q))
+      .sort((a, b) => a.name.localeCompare(b.name, 'de'));
+    if (!list.length) { grid.innerHTML = `<div class="empty-mini">Keine Rezepte gefunden.</div>`; return; }
+    grid.innerHTML = list.map(m => {
+      const n = nutrition(m);
+      const uses = usageCount(m.id);
+      const incomplete = !m.ingredients.length || !m.steps.length;
+      return `<button class="recipe-card" data-id="${m.id}">
+        <span class="recipe-card__top">
+          <span class="type-pill type-pill--${m.type}">${TYPE_LABEL[m.type]}</span>
+          ${m.time ? `<span class="muted-sm">${icon('i-clock')}${m.time} min</span>` : ''}
+        </span>
+        <span class="recipe-card__name">${esc(m.name)}</span>
+        ${tagsHtml(m)}
+        <span class="recipe-card__foot">
+          ${n.hasData ? `<span><strong>${fmtNum(n.perServing.kcal)}</strong> kcal</span><span><strong>${fmtNum(n.perServing.p)}</strong> g Protein</span>` : `<span class="muted-sm">${incomplete ? 'Rezept unvollständig' : 'keine Nährwerte'}</span>`}
+          ${uses ? `<span class="recipe-card__uses">${uses}× im Plan</span>` : ''}
+        </span>
+      </button>`;
+    }).join('');
+  }
+  $('#recipeGrid').addEventListener('click', e => {
+    const c = e.target.closest('.recipe-card');
+    if (c) return openRecipe(c.dataset.id);
+    const em = e.target.closest('[data-empty]');
+    if (em) em.dataset.empty === 'seed' ? loadSeed() : openEditor(null);
+  });
+  $('#recipeSearch').addEventListener('input', renderRecipes);
+  $('#recipeFilter').addEventListener('click', e => { const b = e.target.closest('[data-filter]'); if (b) { ui.recipeFilter = b.dataset.filter; saveUi(); renderRecipes(); } });
+  $('#btnNewRecipe').addEventListener('click', () => openEditor(null));
+
+  /* ---------- Rezept-Ansicht ---------- */
+  function nutriHtml(n) {
+    if (!n.hasData) {
+      return `<div class="nutri nutri--empty"><span class="nutri__title">Nährwerte</span><p>Trage Zutaten mit Mengen ein (z. B. „200 g Reis“), dann schätzt die App die Nährwerte pro Portion.</p></div>`;
+    }
+    const ps = n.perServing;
+    const kP = ps.p * 4, kC = ps.c * 4, kF = ps.f * 9, kT = kP + kC + kF || 1;
+    const pct = v => Math.round(v / kT * 100);
+    const cov = n.considered ? `${n.counted} von ${n.considered} Zutaten erkannt` : '';
+    return `<div class="nutri">
+      <div class="nutri__head"><span class="nutri__title">Pro Portion</span><span class="badge">Schätzung</span></div>
+      <div class="nutri__kcal"><strong>${fmtNum(ps.kcal)}</strong> kcal</div>
+      <div class="macro-bar" aria-hidden="true"><span class="mb-p" style="width:${pct(kP)}%"></span><span class="mb-c" style="width:${pct(kC)}%"></span><span class="mb-f" style="width:${pct(kF)}%"></span></div>
+      <dl class="nutri__grid">
+        <div><dt><i class="sw sw-p"></i>Protein</dt><dd>${fmtNum(ps.p)} g</dd></div>
+        <div><dt><i class="sw sw-c"></i>Kohlenhydrate</dt><dd>${fmtNum(ps.c)} g</dd></div>
+        <div><dt><i class="sw sw-f"></i>Fett</dt><dd>${fmtNum(ps.f)} g</dd></div>
+        <div><dt><i class="sw"></i>Ballaststoffe</dt><dd>${fmtNum(ps.fib)} g</dd></div>
+      </dl>
+      <p class="nutri__cov${n.coverage < 0.75 ? ' is-low' : ''}">${cov}${n.unmatched.length ? `<br>Nicht berücksichtigt: ${esc(n.unmatched.join(', '))}` : ''}</p>
+    </div>`;
+  }
+
+  function openRecipe(id, ctx) {
+    const m = getMeal(id);
+    if (!m) return;
+    let portions = m.servings;
+    const body = document.createElement('div');
+    body.className = 'recipe';
+    const n = nutrition(m);
+    function ingList() {
+      const f = portions / m.servings;
+      if (!m.ingredients.length) return `<p class="muted-block">Noch keine Zutaten hinterlegt.</p>`;
+      return `<ul class="ing-list">${m.ingredients.map(ing => { const x = fmtIng(ing, f); return `<li><span class="ing-amt">${esc(x.amt)}</span><span>${esc(x.name)}</span></li>`; }).join('')}</ul>`;
+    }
+    body.innerHTML = `
+      <div class="recipe__meta">
+        ${tagsHtml(m)}
+        <span class="type-pill type-pill--${m.type}">${TYPE_LABEL[m.type]}</span>
+        ${m.time ? `<span class="muted-sm">${icon('i-clock')}${m.time} min</span>` : ''}
+        ${usageCount(m.id) ? `<span class="muted-sm">${usageCount(m.id)}× im Plan</span>` : ''}
+      </div>
+      <div class="recipe__cols">
+        <section class="recipe__ing">
+          <div class="sec-head"><h3>Zutaten</h3>
+            <div class="stepper stepper--sm"><button type="button" data-p="-1" aria-label="Weniger Portionen">−</button><span><strong class="pv">${portions}</strong> Port.</span><button type="button" data-p="1" aria-label="Mehr Portionen">+</button></div>
+          </div>
+          <div class="ing-wrap">${ingList()}</div>
+        </section>
+        <aside>${nutriHtml(n)}</aside>
+      </div>
+      <section class="recipe__steps">
+        <h3>Zubereitung</h3>
+        ${m.steps.length ? `<ol class="steps">${m.steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>` : `<p class="muted-block">Noch keine Arbeitsschritte hinterlegt.</p>`}
+      </section>
+      ${m.notes ? `<section class="recipe__notes"><h3>Notizen</h3><p>${esc(m.notes).replace(/\n/g, '<br>')}</p></section>` : ''}`;
+    body.addEventListener('click', e => {
+      const b = e.target.closest('[data-p]');
+      if (!b) return;
+      portions = Math.max(1, Math.min(20, portions + +b.dataset.p));
+      $('.pv', body).textContent = portions;
+      $('.ing-wrap', body).innerHTML = ingList();
+    });
+    const foot = document.createElement('div');
+    foot.className = 'sheet__foot-inner';
+    foot.innerHTML = ctx
+      ? `<div class="btn-row"><button class="btn btn--ghost btn--danger" data-act="remove">${icon('i-trash')}<span>Aus Plan</span></button><button class="btn btn--ghost" data-act="swap">${icon('i-swap')}<span>Tauschen</span></button></div><button class="btn btn--primary" data-act="edit">${icon('i-edit')}Bearbeiten</button>`
+      : `<span></span><button class="btn btn--primary" data-act="edit">${icon('i-edit')}Bearbeiten</button>`;
+    const subtitle = ctx ? `${DAY_FULL[ctx.day % 7]}, Woche ${Math.floor(ctx.day / 7) + 1} · ${SLOT_LABEL[ctx.slot]}` : '';
+    const sh = openSheet({ title: m.name, subtitle, body, foot, size: 'lg' });
+    foot.addEventListener('click', e => {
+      const b = e.target.closest('[data-act]');
+      if (!b) return;
+      const a = b.dataset.act;
+      if (a === 'edit') { sh.close(); openEditor(m.id, { reopen: ctx || true }); }
+      if (a === 'swap') { sh.close(); openPicker(ctx.day, ctx.slot); }
+      if (a === 'remove') { state.days[ctx.day][ctx.slot] = null; save(); sh.close(); renderPlan(); renderRecipes(); toast('Aus dem Plan entfernt'); }
+    });
+  }
+
+  /* ---------- Rezept-Editor ---------- */
+  function openEditor(id, opts) {
+    opts = opts || {};
+    const m = id ? getMeal(id) : null;
+    const carbs = [...new Set(state.meals.map(x => x.carb).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'de'));
+    const prots = [...new Set(state.meals.map(x => x.protein).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'de'));
+    const body = document.createElement('form');
+    body.className = 'editor';
+    body.noValidate = true;
+    body.innerHTML = `
+      <label class="field"><span>Name</span><input name="name" required placeholder="z. B. Hähnchen-Reis-Bowl" value="${esc(m ? m.name : '')}"></label>
+      <div class="field-row">
+        <label class="field"><span>Hauptkohlenhydratquelle</span><input name="carb" required list="dlCarb" placeholder="z. B. Reis" value="${esc(m ? m.carb : '')}"></label>
+        <label class="field"><span>Proteinquelle</span><input name="protein" required list="dlProt" placeholder="z. B. Hähnchen" value="${esc(m ? m.protein : '')}"></label>
+      </div>
+      <datalist id="dlCarb">${carbs.map(c => `<option value="${esc(c)}">`).join('')}</datalist>
+      <datalist id="dlProt">${prots.map(c => `<option value="${esc(c)}">`).join('')}</datalist>
+      <div class="field-row field-row--3">
+        <label class="field"><span>Geeignet als</span>
+          <select name="type">
+            <option value="beide" ${!m || m.type === 'beide' ? 'selected' : ''}>Haupt &amp; Neben</option>
+            <option value="haupt" ${m && m.type === 'haupt' ? 'selected' : ''}>Nur Hauptmahlzeit</option>
+            <option value="neben" ${m && m.type === 'neben' ? 'selected' : ''}>Nur Nebenmahlzeit</option>
+          </select></label>
+        <label class="field"><span>Portionen</span><input name="servings" type="number" min="1" max="20" inputmode="numeric" value="${m ? m.servings : 2}"></label>
+        <label class="field"><span>Zeit (Min.)</span><input name="time" type="number" min="0" max="999" inputmode="numeric" placeholder="–" value="${m && m.time ? m.time : ''}"></label>
+      </div>
+      <label class="field"><span>Zutaten <em>eine pro Zeile, Mengen roh/ungekocht</em></span>
+        <textarea name="ingredients" rows="8" placeholder="200 g Basmatireis&#10;300 g Hähnchenbrust&#10;1 Brokkoli&#10;2 EL Sojasauce&#10;Salz, Pfeffer">${esc(m ? m.ingredients.map(x => N.formatIngredient(x)).join('\n') : '')}</textarea></label>
+      <div class="live-nutri" aria-live="polite"></div>
+      <label class="field"><span>Zubereitung <em>ein Schritt pro Zeile</em></span>
+        <textarea name="steps" rows="6" placeholder="Reis nach Packungsanleitung kochen.&#10;Hähnchen in Streifen schneiden und anbraten.">${esc(m ? m.steps.join('\n') : '')}</textarea></label>
+      <label class="field"><span>Notizen <em>optional</em></span><textarea name="notes" rows="2" placeholder="Variationen, Tipps …">${esc(m ? m.notes : '')}</textarea></label>`;
+    const F = body.elements;
+    const live = $('.live-nutri', body);
+    function updLive() {
+      const ings = F.ingredients.value.split('\n').map(N.parseIngredientLine).filter(Boolean);
+      const servings = Math.max(1, parseInt(F.servings.value, 10) || 1);
+      if (!ings.length) { live.innerHTML = ''; return; }
+      const n = N.computeNutrition({ ingredients: ings, servings });
+      live.innerHTML = n.hasData
+        ? `<span class="live-nutri__k">≈ ${fmtNum(n.perServing.kcal)} kcal</span><span>${fmtNum(n.perServing.p)} g P</span><span>${fmtNum(n.perServing.c)} g KH</span><span>${fmtNum(n.perServing.f)} g F</span><span class="muted-sm">pro Portion · ${n.counted}/${n.considered} erkannt</span>${n.unmatched.length ? `<span class="live-nutri__miss">Nicht erkannt: ${esc(n.unmatched.join(', '))}</span>` : ''}`
+        : `<span class="muted-sm">Noch keine Nährwerte erkennbar – Mengen angeben, z. B. „150 g Reis“.</span>${n.unmatched.length ? `<span class="live-nutri__miss">Nicht erkannt: ${esc(n.unmatched.join(', '))}</span>` : ''}`;
+    }
+    F.ingredients.addEventListener('input', updLive);
+    F.servings.addEventListener('input', updLive);
+    updLive();
+
+    const foot = document.createElement('div');
+    foot.className = 'sheet__foot-inner';
+    foot.innerHTML = `${m ? `<button type="button" class="btn btn--ghost btn--danger" data-act="del">${icon('i-trash')}<span>Löschen</span></button>` : '<span></span>'}
+      <div class="btn-row"><button type="button" class="btn btn--ghost" data-act="cancel">Abbrechen</button><button type="button" class="btn btn--primary" data-act="save">Speichern</button></div>`;
+    const sh = openSheet({ title: m ? 'Rezept bearbeiten' : 'Neues Rezept', body, foot, size: 'lg', dirtyGuard: true });
+    setTimeout(() => { if (!m && window.matchMedia('(min-width: 821px)').matches) F.name.focus(); }, 50);
+
+    function doSave() {
+      const f = body.elements;
+      const req = ['name', 'carb', 'protein'];
+      let bad = null;
+      req.forEach(k => { const el = f[k]; el.classList.toggle('is-invalid', !el.value.trim()); if (!el.value.trim() && !bad) bad = el; });
+      if (bad) { bad.focus(); toast('Bitte Name, Kohlenhydrat- und Proteinquelle ausfüllen.'); return; }
+      const meal = normalizeMeal({
+        id: m ? m.id : uid(),
+        name: f.name.value.trim(), carb: f.carb.value.trim(), protein: f.protein.value.trim(),
+        type: f.type.value, servings: f.servings.value, time: f.time.value,
+        ingredients: f.ingredients.value.split('\n').map(N.parseIngredientLine).filter(Boolean),
+        steps: f.steps.value.split('\n').map(s => s.trim().replace(/^(\d+[.)]|[-•*])\s*/, '')).filter(Boolean),
+        notes: f.notes.value.trim()
+      });
+      if (m) {
+        state.meals[state.meals.findIndex(x => x.id === m.id)] = meal;
+        state.days.forEach(d => { // passt das Gericht nicht mehr in einen Slot? dann entfernen
+          if (d.haupt === meal.id && !P.isCompatible(meal, 'haupt')) d.haupt = null;
+          if (d.neben === meal.id && !P.isCompatible(meal, 'neben')) d.neben = null;
+        });
+      } else state.meals.push(meal);
+      if (opts.assignTo && P.isCompatible(meal, opts.assignTo.slot)) state.days[opts.assignTo.day][opts.assignTo.slot] = meal.id;
+      save(); sh.close(true); renderAll();
+      if (opts.reopen) openRecipe(meal.id, opts.reopen === true ? null : opts.reopen);
+      else toast(m ? 'Rezept gespeichert' : 'Rezept angelegt');
+    }
+    foot.addEventListener('click', async e => {
+      const b = e.target.closest('[data-act]');
+      if (!b) return;
+      if (b.dataset.act === 'cancel') return sh.close();
+      if (b.dataset.act === 'save') return doSave();
+      if (b.dataset.act === 'del') {
+        const uses = usageCount(m.id);
+        if (!await confirmDialog({ title: 'Rezept löschen?', text: `„${m.name}“ wird gelöscht${uses ? ` und an ${uses} Stelle${uses === 1 ? '' : 'n'} aus dem Plan entfernt` : ''}.`, ok: 'Löschen', danger: true })) return;
+        state.meals = state.meals.filter(x => x.id !== m.id);
+        state.days.forEach(d => { if (d.haupt === m.id) d.haupt = null; if (d.neben === m.id) d.neben = null; });
+        save(); sh.close(true); renderAll(); toast('Rezept gelöscht');
+      }
+    });
+    body.addEventListener('submit', e => { e.preventDefault(); doSave(); });
+  }
+
+  /* =========================================================
+     Einkaufsliste
+     ========================================================= */
+  function shoppingItems(w) {
+    const persons = state.settings.persons || 2;
+    const items = new Map();
+    const missing = new Set();
+    for (let i = w * 7; i < w * 7 + 7; i++) {
+      ['haupt', 'neben'].forEach(s => {
+        const m = getMeal(state.days[i][s]);
+        if (!m) return;
+        if (!m.ingredients.length) { missing.add(m.name); return; }
+        const f = persons / m.servings;
+        m.ingredients.forEach(ing => {
+          const key = N.norm(ing.name).replace(/(en|n|e|s)$/, '') + '|' + (ing.amount == null ? '-' : ing.unit);
+          let it = items.get(key);
+          if (!it) { it = { key, name: ing.name, unit: ing.unit, amount: ing.amount == null ? null : 0, cat: N.categoryFor(ing.name), from: new Set() }; items.set(key, it); }
+          if (ing.amount != null) it.amount += ing.amount * f;
+          it.from.add(m.name);
+        });
+      });
+    }
+    return { items: [...items.values()], missing: [...missing] };
+  }
+
+  function renderShop() {
+    renderWeekSeg($('#shopWeekSeg'), ui.shopWeek, w => { ui.shopWeek = w; saveUi(); renderShop(); });
+    $('#personsVal').textContent = state.settings.persons || 2;
+    const { items, missing } = shoppingItems(ui.shopWeek);
+    const checked = state.shopping['w' + ui.shopWeek] || {};
+    const el = $('#shopList');
+    if (!items.length && !missing.length) {
+      el.innerHTML = `<div class="empty"><svg class="empty__ico"><use href="#i-cart"/></svg><h2>Noch nichts einzukaufen</h2><p>Plane Gerichte für Woche ${ui.shopWeek + 1} – die Zutaten landen automatisch hier.</p><div class="btn-row btn-row--center"><button class="btn btn--ghost" data-nav="plan">Zum Plan</button></div></div>`;
+      return;
+    }
+    const open = items.filter(i => !checked[i.key]).length;
+    let html = `<p class="shop__count">${open} von ${items.length} offen${Object.keys(checked).length ? ` · <button class="link" id="shopReset">Häkchen zurücksetzen</button>` : ''}</p>`;
+    if (missing.length) html += `<div class="callout">${icon('i-note')}<span>Ohne Zutatenliste: ${esc(missing.join(', '))}</span></div>`;
+    Object.keys(N.CATS).forEach(cat => {
+      const list = items.filter(i => i.cat === cat).sort((a, b) => (!!checked[a.key] - !!checked[b.key]) || a.name.localeCompare(b.name, 'de'));
+      if (!list.length) return;
+      html += `<section class="shop__group"><h3>${N.CATS[cat]}</h3><ul>${list.map(it => {
+        const x = fmtIng({ amount: it.amount, unit: it.unit, name: it.name }, 1);
+        return `<li class="${checked[it.key] ? 'is-done' : ''}"><label><input type="checkbox" data-key="${esc(it.key)}" ${checked[it.key] ? 'checked' : ''}><span class="shop__amt">${esc(x.amt)}</span><span class="shop__name">${esc(it.name)}<small>${esc([...it.from].join(', '))}</small></span></label></li>`;
+      }).join('')}</ul></section>`;
+    });
+    el.innerHTML = html;
+  }
+  $('#shopList').addEventListener('change', e => {
+    const cb = e.target.closest('[data-key]');
+    if (!cb) return;
+    const k = 'w' + ui.shopWeek;
+    state.shopping[k] = state.shopping[k] || {};
+    if (cb.checked) state.shopping[k][cb.dataset.key] = true; else delete state.shopping[k][cb.dataset.key];
+    save(); renderShop();
+  });
+  $('#shopList').addEventListener('click', e => {
+    if (e.target.id === 'shopReset') { state.shopping['w' + ui.shopWeek] = {}; save(); renderShop(); }
+  });
+  $('#personsStepper').addEventListener('click', e => {
+    const b = e.target.closest('[data-step]');
+    if (!b) return;
+    state.settings.persons = Math.max(1, Math.min(12, (state.settings.persons || 2) + +b.dataset.step));
+    save(); renderShop();
+  });
+  $('#btnCopyList').addEventListener('click', async () => {
+    const { items } = shoppingItems(ui.shopWeek);
+    const checked = state.shopping['w' + ui.shopWeek] || {};
+    let txt = `Einkauf Woche ${ui.shopWeek + 1}\n`;
+    Object.keys(N.CATS).forEach(cat => {
+      const list = items.filter(i => i.cat === cat && !checked[i.key]);
+      if (!list.length) return;
+      txt += `\n${N.CATS[cat]}\n` + list.map(it => { const x = fmtIng(it, 1); return `• ${[x.amt, it.name].filter(Boolean).join(' ')}`; }).join('\n') + '\n';
+    });
+    try {
+      if (navigator.share && window.matchMedia('(max-width: 820px)').matches) await navigator.share({ title: 'Einkaufsliste', text: txt });
+      else { await navigator.clipboard.writeText(txt); toast('Einkaufsliste kopiert'); }
+    } catch (e) { if (e && e.name !== 'AbortError') toast('Kopieren nicht möglich'); }
+  });
+
+  /* =========================================================
+     Einstellungen, Konto, Daten
+     ========================================================= */
+  const STATUS_TEXT = { off: 'Nur lokal', signedout: 'Nicht angemeldet', syncing: 'Synchronisiere …', synced: 'Synchronisiert', offline: 'Offline', error: 'Sync-Fehler' };
+
+  function renderSyncBadge(status) {
+    const b = $('#syncBadge');
+    b.className = 'sync-badge sync-badge--' + status;
+    b.innerHTML = `${icon('i-cloud')}<span>${STATUS_TEXT[status] || ''}</span>`;
+    b.title = STATUS_TEXT[status] || '';
+  }
+
+  function renderAccount() {
+    const card = $('#accountCard');
+    const status = Sync.status;
+    if (!Sync.isConfigured()) {
+      card.innerHTML = `<h2 class="card__title">Konto &amp; Synchronisierung</h2>
+        <p class="card__text">Die Cloud-Synchronisierung ist noch nicht eingerichtet. Trage die Supabase-URL und den anon-Key in <code>js/config.js</code> ein und führe <code>supabase/schema.sql</code> einmal aus – die Anleitung steht in der README. Bis dahin wird alles nur auf diesem Gerät gespeichert.</p>`;
+      return;
+    }
+    const u = Sync.user;
+    if (!u) {
+      card.innerHTML = `<h2 class="card__title">Konto &amp; Synchronisierung</h2>
+        <p class="card__text">Melde dich an, um deinen Plan zwischen Handy und Laptop zu synchronisieren.</p>
+        <form class="auth" id="authForm">
+          <label class="field"><span>E-Mail</span><input name="email" type="email" autocomplete="email" required></label>
+          <label class="field"><span>Passwort</span><input name="password" type="password" autocomplete="current-password" minlength="6" required></label>
+          <div class="btn-row"><button class="btn btn--primary" data-auth="in">Anmelden</button><button class="btn btn--ghost" data-auth="up">Konto erstellen</button></div>
+          <p class="auth__msg" id="authMsg"></p>
+        </form>`;
+      const form = $('#authForm');
+      form.addEventListener('click', async e => {
+        const b = e.target.closest('[data-auth]');
+        if (!b) return;
+        e.preventDefault();
+        const msg = $('#authMsg');
+        const email = form.email.value.trim(), pw = form.password.value;
+        if (!email || pw.length < 6) { msg.textContent = 'Bitte E-Mail und ein Passwort mit mind. 6 Zeichen eingeben.'; return; }
+        b.disabled = true; msg.textContent = '';
+        try {
+          if (b.dataset.auth === 'in') await Sync.signIn(email, pw);
+          else {
+            const r = await Sync.signUp(email, pw);
+            msg.textContent = r.needsConfirmation ? 'Fast geschafft: Bitte bestätige die E-Mail, die Supabase dir geschickt hat, und melde dich dann an.' : 'Konto erstellt.';
+          }
+        } catch (err) {
+          msg.textContent = /invalid login/i.test(err.message) ? 'E-Mail oder Passwort falsch.' : /not confirmed/i.test(err.message) ? 'Bitte zuerst die Bestätigungs-E-Mail anklicken.' : err.message;
+        } finally { b.disabled = false; }
+      });
+      return;
+    }
+    card.innerHTML = `<h2 class="card__title">Konto &amp; Synchronisierung</h2>
+      <p class="card__text">Angemeldet als <strong>${esc(u.email)}</strong></p>
+      <p class="sync-line sync-line--${status}">${icon('i-cloud')}${STATUS_TEXT[status]}${status === 'error' && Sync._msg ? ` – ${esc(Sync._msg)}` : ''}</p>
+      <div class="btn-row"><button class="btn btn--ghost" id="btnSyncNow">Jetzt synchronisieren</button><button class="btn btn--ghost" id="btnSignOut">Abmelden</button></div>`;
+    $('#btnSyncNow').onclick = () => Sync.reconcile();
+    $('#btnSignOut').onclick = async () => {
+      if (!await confirmDialog({ title: 'Abmelden?', text: 'Der aktuelle Stand bleibt auf diesem Gerät erhalten.', ok: 'Abmelden' })) return;
+      Sync.signOut();
+    };
+  }
+
+  function loadSeed() {
+    const existing = new Set(state.meals.map(m => m.name.toLowerCase()));
+    const add = (window.EPSeed || []).filter(r => !existing.has(r.name.toLowerCase())).map(r => normalizeMeal(Object.assign({}, r, { id: uid() })));
+    state.meals.push(...add);
+    save(); renderAll();
+    toast(add.length ? `${add.length} Beispielrezepte geladen` : 'Beispielrezepte sind schon vorhanden');
+  }
+
+  $('#btnSeed').addEventListener('click', loadSeed);
+  $('#btnExport').addEventListener('click', () => {
+    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `essenplaner-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+  $('#btnImport').addEventListener('click', () => $('#fileImport').click());
+  $('#fileImport').addEventListener('change', e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const r = new FileReader();
+    r.onload = async () => {
+      try {
+        const data = JSON.parse(r.result);
+        if (!Array.isArray(data.meals) || !Array.isArray(data.days)) throw new Error('Format');
+        if (!await confirmDialog({ title: 'Datei importieren?', text: 'Der aktuelle Stand wird durch die Datei ersetzt.', ok: 'Importieren' })) return;
+        state = normalizeState(data);
+        save(); renderAll(); toast('Import erfolgreich');
+      } catch (err) { toast('Die Datei ist keine gültige Essenplaner-Sicherung.'); }
+    };
+    r.readAsText(file);
+    e.target.value = '';
+  });
+  $('#btnClearPlan').addEventListener('click', async () => {
+    if (!await confirmDialog({ title: 'Ganzen Plan leeren?', text: 'Alle 3 Wochen inkl. Notizen werden geleert. Rezepte bleiben erhalten.', ok: 'Plan leeren', danger: true })) return;
+    undoDays = state.days.map(d => Object.assign({}, d));
+    state.days = emptyDays(); save(); renderAll();
+    toast('Plan geleert', { label: 'Rückgängig', fn: undo });
+  });
+  $('#btnReset').addEventListener('click', async () => {
+    if (!await confirmDialog({ title: 'Alles zurücksetzen?', text: 'Alle Rezepte, der Plan und die Einkaufsliste werden gelöscht – auch in der Cloud, falls du angemeldet bist. Tipp: vorher exportieren.', ok: 'Alles löschen', danger: true })) return;
+    const persons = state.settings.persons;
+    state = defaultState(); state.settings.persons = persons;
+    save(); renderAll();
+  });
+
+  /* =========================================================
+     Sheets, Dialoge, Toast
+     ========================================================= */
+  const layers = [];
+  function openSheet({ title, subtitle, body, foot, size, dirtyGuard }) {
+    const layer = document.createElement('div');
+    layer.className = 'layer';
+    layer.innerHTML = `<div class="layer__overlay"></div>
+      <div class="sheet sheet--${size || 'md'}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+        <div class="sheet__grip" aria-hidden="true"></div>
+        <header class="sheet__head"><div class="sheet__titles"><h2>${esc(title)}</h2>${subtitle ? `<p>${esc(subtitle)}</p>` : ''}</div>
+          <button class="icon-btn sheet__close" aria-label="Schließen">${icon('i-close')}</button></header>
+        <div class="sheet__body"></div>
+        ${foot ? '<footer class="sheet__foot"></footer>' : ''}
+      </div>`;
+    $('.sheet__body', layer).append(body);
+    if (foot) $('.sheet__foot', layer).append(foot);
+    $('#layers').append(layer);
+    document.body.classList.add('has-layer');
+    const initial = dirtyGuard ? snapshotForm(body) : null;
+    const api = {
+      el: layer,
+      close: async force => {
+        if (!force && dirtyGuard && snapshotForm(body) !== initial) {
+          if (!await confirmDialog({ title: 'Änderungen verwerfen?', text: 'Du hast ungespeicherte Änderungen.', ok: 'Verwerfen', danger: true })) return;
+        }
+        const idx = layers.indexOf(api);
+        if (idx >= 0) layers.splice(idx, 1);
+        layer.classList.add('is-leaving');
+        setTimeout(() => layer.remove(), 160);
+        if (!layers.length) document.body.classList.remove('has-layer');
+      }
+    };
+    layers.push(api);
+    requestAnimationFrame(() => layer.classList.add('is-open'));
+    $('.layer__overlay', layer).addEventListener('click', () => api.close());
+    $('.sheet__close', layer).addEventListener('click', () => api.close());
+    return api;
+  }
+  function snapshotForm(el) { return $$('input, textarea, select', el).map(x => x.type === 'checkbox' ? x.checked : x.value).join('\u0001'); }
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && layers.length) layers[layers.length - 1].close(); });
+
+  function confirmDialog({ title, text, ok, cancel, danger }) {
+    return new Promise(resolve => {
+      const body = document.createElement('p');
+      body.className = 'confirm__text';
+      body.textContent = text || '';
+      const foot = document.createElement('div');
+      foot.className = 'sheet__foot-inner sheet__foot-inner--end';
+      foot.innerHTML = `<button class="btn btn--ghost" data-r="0">${esc(cancel || 'Abbrechen')}</button><button class="btn ${danger ? 'btn--danger-solid' : 'btn--primary'}" data-r="1">${esc(ok || 'OK')}</button>`;
+      let done = false;
+      const sh = openSheet({ title, body, foot, size: 'xs' });
+      const finish = v => { if (done) return; done = true; resolve(v); };
+      foot.addEventListener('click', e => { const b = e.target.closest('[data-r]'); if (b) { finish(b.dataset.r === '1'); sh.close(); } });
+      const origClose = sh.close;
+      sh.close = f => { finish(false); return origClose(f); };
+      setTimeout(() => $('[data-r="1"]', foot).focus(), 30);
+    });
+  }
+
+  let toastTimer = null;
+  function toast(msg, action) {
+    const t = $('#toast');
+    t.innerHTML = `<span>${esc(msg)}</span>${action ? `<button class="toast__btn">${esc(action.label)}</button>` : ''}`;
+    if (action) $('.toast__btn', t).onclick = () => { t.classList.remove('is-on'); action.fn(); };
+    t.classList.add('is-on');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove('is-on'), action ? 7000 : 3200);
+  }
+
+  /* =========================================================
+     Start
+     ========================================================= */
+  function renderAll() { renderPlan(); renderRecipes(); renderShop(); renderAccount(); }
+
+  setView(location.hash ? location.hash.slice(1) : ui.view, false);
+  renderAll();
+
+  Sync.onStatus((status, msg) => { Sync._msg = msg; renderSyncBadge(status); renderAccount(); });
+  Sync.init({
+    getLocal: () => state,
+    applyRemote: data => {
+      state = normalizeState(data);
+      persistLocal();
+      if (!layers.length) renderAll(); else { renderPlan(); renderRecipes(); renderShop(); }
+    },
+    askConflict: ({ localTime, remoteTime }) => new Promise(resolve => {
+      const f = t => new Date(t).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' });
+      confirmDialog({
+        title: 'Zwei unterschiedliche Stände',
+        text: `Auf diesem Gerät (zuletzt geändert ${f(localTime)}) und in der Cloud (${f(remoteTime)}) gibt es verschiedene Pläne. Welcher soll gelten? Der andere wird überschrieben.`,
+        ok: 'Cloud-Stand übernehmen', cancel: 'Diesen Gerätestand behalten'
+      }).then(useRemote => resolve(useRemote ? 'remote' : 'local'));
+    })
+  });
+
+  // v1-Daten nach erfolgreicher Übernahme sichern
+  if (!localStorage.getItem(STORAGE_KEY)) persistLocal();
+})();
