@@ -259,7 +259,9 @@
     kopf: 'Kopf', köpfe: 'Kopf',
     messlöffel: 'Messlöffel', scoop: 'Messlöffel',
     stange: 'Stange', stangen: 'Stange',
-    zweig: 'Zweig', zweige: 'Zweig'
+    zweig: 'Zweig', zweige: 'Zweig',
+    tbsp: 'EL', tablespoon: 'EL', tablespoons: 'EL', tsp: 'TL', teaspoon: 'TL', teaspoons: 'TL', cups: 'Tasse',
+    knolle: 'Knolle', knollen: 'Knolle', würfel: 'Würfel', blatt: 'Blatt', blätter: 'Blatt'
   };
   const FRACTIONS = { '½': 0.5, '¼': 0.25, '¾': 0.75, '⅓': 1 / 3, '⅔': 2 / 3 };
 
@@ -280,8 +282,15 @@
 
   // „200 g Reis“ -> { amount: 200, unit: 'g', name: 'Reis' }
   function parseIngredientLine(line) {
-    const raw = String(line || '').trim().replace(/^[-•*]\s*/, '');
+    let raw = String(line || '').trim().replace(/^(?:[-•+]\s*|\*\s+)/, '').replace(/^\[[ xX]\]\s*/, '');
     if (!raw) return null;
+    // Abschnitts-Überschrift: „## Für die Soße“ oder „Für den Teig:“
+    const head = raw.match(/^#{1,6}\s*(.+?)\s*:?$/) || (!/^[\d½¼¾⅓⅔]/.test(raw) && raw.length <= 40 && raw.match(/^(.+?)\s*:$/));
+    if (head) return { amount: null, unit: '', name: head[1].replace(/^\*\*(.+)\*\*$/, '$1').trim(), head: true };
+    // „1 1/2 Tassen“ -> „1.5 Tassen“
+    raw = raw.replace(/^(\d+)\s+(\d+)\s*\/\s*(\d+)(?=\s)/, (m, a, b, c) => String(+a + b / c));
+    // „Zwiebel(n)“ -> „Zwiebel“
+    raw = raw.replace(/([A-Za-zäöüß])\((?:n|en|e|s|er|r)\)/g, '$1');
     const numRe = /^((?:\d+(?:[.,]\d+)?\s*[-–]\s*\d+(?:[.,]\d+)?)|(?:\d+\s*\/\s*\d+)|(?:\d+(?:[.,]\d+)?[½¼¾⅓⅔]?)|[½¼¾⅓⅔])\s*/;
     let rest = raw, amount = null, unit = '';
     const m = rest.match(numRe);
@@ -319,6 +328,7 @@
 
   function formatIngredient(ing, factor) {
     if (!ing) return '';
+    if (ing.head) return '## ' + ing.name;
     const f = factor || 1;
     const amt = ing.amount !== null && ing.amount !== undefined ? formatAmount(ing.amount * f, ing.unit) : '';
     return [amt, ing.unit, ing.name].filter(Boolean).join(' ');
@@ -375,7 +385,7 @@
     const unmatched = [];
     let counted = 0, considered = 0;
     ings.forEach(ing => {
-      if (!ing || !ing.name) return;
+      if (!ing || !ing.name || ing.head) return;
       const food = matchFood(ing.name);
       if (food && food.kcal === 0) { return; } // Gewürze & Co. ignorieren
       if (ing.amount === null || ing.amount === undefined) {
@@ -431,7 +441,7 @@
   function deriveSources(ingredients) {
     const carb = new Map(), prot = new Map();
     (ingredients || []).forEach(ing => {
-      if (!ing || !ing.name) return;
+      if (!ing || !ing.name || ing.head) return;
       const food = matchFood(ing.name);
       if (!food || !food.kcal) return;
       const g = toGrams(ing, food);

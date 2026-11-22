@@ -7,6 +7,7 @@
   const N = window.EPNutrition;
   const P = window.EPPlanner;
   const Sync = window.EPSync;
+  const R = window.EPRecipe;
 
   const STORAGE_KEY = 'essenplaner_v2';
   const OLD_KEY = 'essenplaner_v1';
@@ -115,6 +116,20 @@
     const amt = hasAmt ? N.formatAmount(n0, u0) : '';
     const unit = u0 !== ing.unit ? u0 : ing.unit && hasAmt && amtNum > 1 && PLURAL[ing.unit] ? PLURAL[ing.unit] : ing.unit;
     return { amt: [amt, unit].filter(Boolean).join(' '), name: ing.name };
+  }
+
+  const safeFile = s => String(s || 'rezept').replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, '-').slice(0, 60) || 'rezept';
+  function downloadText(text, filename, type) {
+    const blob = new Blob([text], { type: type || 'text/plain' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  function startCook(m, portions) {
+    window.EPCook.open(m, portions || m.servings, { fmtIng, esc, icon, toast });
   }
 
   const tagsHtml = m => `<span class="tags">${m.carb ? `<span class="tag tag--carb">${esc(m.carb)}</span>` : ''}${m.protein ? `<span class="tag tag--protein">${esc(m.protein)}</span>` : ''}</span>`;
@@ -548,7 +563,17 @@
     function ingList() {
       const f = portions / m.servings;
       if (!m.ingredients.length) return `<p class="muted-block">Noch keine Zutaten hinterlegt.</p>`;
-      return `<ul class="ing-list">${m.ingredients.map(ing => { const x = fmtIng(ing, f); return `<li><span class="ing-amt">${esc(x.amt)}</span><span>${esc(x.name)}</span></li>`; }).join('')}</ul>`;
+      return `<ul class="ing-list">${m.ingredients.map(ing => {
+        if (ing.head) return `<li class="ing-head">${esc(ing.name)}</li>`;
+        const x = fmtIng(ing, f); return `<li><span class="ing-amt">${esc(x.amt)}</span><span>${esc(x.name)}</span></li>`;
+      }).join('')}</ul>`;
+    }
+    function drawSteps() {
+      const box = $('.steps-wrap', body);
+      if (!m.steps.length) { box.innerHTML = `<p class="muted-block">Noch keine Arbeitsschritte hinterlegt.</p>`; return; }
+      const f = portions / m.servings;
+      box.innerHTML = R.stepGroups(m.steps).map(g => `${g.title ? `<h4 class="steps__head">${esc(g.title)}</h4>` : ''}<ol class="steps" start="${g.steps.length ? g.steps[0].n : 1}" style="counter-reset: s ${g.steps.length ? g.steps[0].n - 1 : 0}">${g.steps.map(st => `<li><div class="step-text">${R.inline(st.text)}</div></li>`).join('')}</ol>`).join('');
+      $$('.step-text', box).forEach(el => R.annotateStep(el, m.ingredients, ing => fmtIng(ing, f), { timers: false }));
     }
     body.innerHTML = `
       <div class="recipe__meta">
@@ -567,22 +592,36 @@
         <aside>${nutriHtml(n)}</aside>
       </div>
       <section class="recipe__steps">
-        <h3>Zubereitung</h3>
-        ${m.steps.length ? `<ol class="steps">${m.steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>` : `<p class="muted-block">Noch keine Arbeitsschritte hinterlegt.</p>`}
+        <div class="sec-head"><h3>Zubereitung</h3>${m.steps.length ? `<button type="button" class="btn btn--ghost btn--sm" data-act-r="cook">${icon('i-cook')}Jetzt kochen</button>` : ''}</div>
+        <div class="steps-wrap"></div>
       </section>
-      ${m.notes ? `<section class="recipe__notes"><h3>Notizen</h3><p>${esc(m.notes).replace(/\n/g, '<br>')}</p></section>` : ''}`;
-    body.addEventListener('click', e => {
+      ${m.notes ? `<section class="recipe__notes"><h3>Notizen</h3><div class="md">${R.block(m.notes)}</div></section>` : ''}
+      <p class="recipe__tools"><button type="button" class="link" data-act-r="md">${icon('i-copy')}Als Markdown kopieren</button></p>`;
+    drawSteps();
+    body.addEventListener('click', async e => {
+      const ref = e.target.closest('.ing-ref');
+      if (ref) return toast(ref.dataset.tip);
+      const r = e.target.closest('[data-act-r]');
+      if (r && r.dataset.actR === 'cook') return startCook(m, portions);
+      if (r && r.dataset.actR === 'md') {
+        const md = R.toMarkdown(m);
+        try { await navigator.clipboard.writeText(md); toast('Rezept als Markdown kopiert'); }
+        catch (err) { downloadText(md, safeFile(m.name) + '.md', 'text/markdown'); toast('Markdown-Datei heruntergeladen'); }
+        return;
+      }
       const b = e.target.closest('[data-p]');
       if (!b) return;
       portions = Math.max(1, Math.min(20, portions + +b.dataset.p));
       $('.pv', body).textContent = portions;
       $('.ing-wrap', body).innerHTML = ingList();
+      drawSteps();
     });
     const foot = document.createElement('div');
     foot.className = 'sheet__foot-inner';
+    const right = `<div class="btn-row"><button class="btn btn--ghost btn--icon-only" data-act="edit" aria-label="Bearbeiten" title="Bearbeiten">${icon('i-edit')}<span class="hide-mobile">Bearbeiten</span></button><button class="btn btn--primary" data-act="cook">${icon('i-cook')}Kochen</button></div>`;
     foot.innerHTML = ctx
-      ? `<div class="btn-row"><button class="btn btn--ghost btn--danger" data-act="remove">${icon('i-trash')}<span>Aus Plan</span></button><button class="btn btn--ghost" data-act="swap">${icon('i-swap')}<span>Tauschen</span></button></div><button class="btn btn--primary" data-act="edit">${icon('i-edit')}Bearbeiten</button>`
-      : `<span></span><button class="btn btn--primary" data-act="edit">${icon('i-edit')}Bearbeiten</button>`;
+      ? `<div class="btn-row"><button class="btn btn--ghost btn--danger" data-act="remove">${icon('i-trash')}<span>Aus Plan</span></button><button class="btn btn--ghost" data-act="swap">${icon('i-swap')}<span>Tauschen</span></button></div>${right}`
+      : `<span></span>${right}`;
     const subtitle = ctx ? `${DAY_FULL[ctx.day % 7]}, Woche ${Math.floor(ctx.day / 7) + 1} · ${SLOT_LABEL[ctx.slot]}` : '';
     const sh = openSheet({ title: m.name, subtitle, body, foot, size: 'lg' });
     foot.addEventListener('click', e => {
@@ -590,15 +629,198 @@
       if (!b) return;
       const a = b.dataset.act;
       if (a === 'edit') { sh.close(); openEditor(m.id, { reopen: ctx || true }); }
+      if (a === 'cook') startCook(m, portions);
       if (a === 'swap') { sh.close(); openPicker(ctx.day, ctx.slot); }
       if (a === 'remove') { state.days[ctx.day][ctx.slot] = null; save(); sh.close(); renderPlan(); renderRecipes(); toast('Aus dem Plan entfernt'); }
     });
   }
 
+  /* ---------- Import & Websuche ---------- */
+  const SEARCH_SITES = [
+    { label: 'Chefkoch', url: q => `https://www.chefkoch.de/rs/s0/${encodeURIComponent(q)}/Rezepte.html` },
+    { label: 'Cookidoo', url: q => `https://cookidoo.de/search/de-DE?query=${encodeURIComponent(q)}` },
+    { label: 'Google', url: q => `https://www.google.com/search?q=${encodeURIComponent(q + ' Rezept')}` }
+  ];
+  const isLocal = () => location.protocol === 'file:' || /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+
+  async function fetchRecipe(url) {
+    let fnErr = null;
+    if (location.protocol !== 'file:') {
+      try {
+        const res = await fetch('/.netlify/functions/recipe?url=' + encodeURIComponent(url), { headers: { Accept: 'application/json' } });
+        if ((res.headers.get('content-type') || '').includes('application/json')) {
+          const j = await res.json();
+          if (j.recipe) return R.fromSchema(j.recipe, j.url || url);
+          fnErr = j.error || 'Import fehlgeschlagen.';
+          if (res.status === 400 || res.status === 422) throw Object.assign(new Error(fnErr), { final: true });
+        }
+      } catch (e) { if (e.final) throw e; }
+    }
+    // Fallback: direkt laden – klappt nur, wenn die Seite das erlaubt (CORS)
+    try {
+      const res = await fetch(url);
+      const node = R.extractRecipeFromHtml(await res.text());
+      if (node) return R.fromSchema(node, url);
+      throw Object.assign(new Error('Auf dieser Seite wurde kein Rezept gefunden.'), { final: true });
+    } catch (e) {
+      if (e.final) throw e;
+      throw new Error(fnErr || (isLocal()
+        ? 'Der Link-Import läuft über die Netlify-Funktion und geht in der lokalen Version nicht. Alternative: Rezepttext kopieren und unten einfügen.'
+        : 'Die Seite ließ sich nicht laden. Alternative: Rezepttext kopieren und unten einfügen.'));
+    }
+  }
+
+  // Mehrere Rezepte in einer Markdown-Datei (durch --- getrennt, jedes mit „# Name“)
+  function splitRecipes(text) {
+    const parts = String(text).split(/\n\s*-{3,}\s*\n/);
+    return parts.length > 1 && parts.every(p => /^\s*#\s+\S/m.test(p)) ? parts : [text];
+  }
+
+  function draftToMeal(d) {
+    const src = N.deriveSources(d.ingredients);
+    return normalizeMeal(Object.assign({}, d, {
+      id: uid(),
+      carb: d.carb || (src.carb ? src.carb.label : ''),
+      protein: d.protein || (src.protein ? src.protein.label : '')
+    }));
+  }
+
+  function openDraft(d, sh) {
+    if (!d || (!d.ingredients.length && !d.steps.length)) { toast('Darin wurde kein Rezept erkannt.'); return false; }
+    if (sh) sh.close(true);
+    openEditor(null, { draft: d });
+    if (state.meals.some(x => x.name.toLowerCase() === d.name.toLowerCase())) setTimeout(() => toast(`„${d.name}“ gibt es schon im Rezeptbuch.`), 400);
+    return true;
+  }
+
+  async function importTexts(texts, sh) {
+    const drafts = [];
+    for (const t of texts) {
+      if (/^\s*\{/.test(t)) {
+        try { const j = JSON.parse(t); if (Array.isArray(j.meals) && Array.isArray(j.days)) { toast('Das ist eine Essenplaner-Sicherung – bitte unter Mehr → Daten → Import einlesen.'); return; } } catch (e) { /* kein JSON */ }
+      }
+      splitRecipes(t).forEach(part => { const d = R.parseAny(part); if (d && (d.ingredients.length || d.steps.length)) drafts.push(d); });
+    }
+    if (!drafts.length) return toast('Darin wurde kein Rezept erkannt.');
+    if (drafts.length === 1) return openDraft(drafts[0], sh);
+    if (!await confirmDialog({ title: `${drafts.length} Rezepte importieren?`, text: drafts.map(d => d.name).join(', '), ok: 'Importieren' })) return;
+    const meals = drafts.map(draftToMeal);
+    state.meals.push(...meals);
+    save(); if (sh) sh.close(true); renderAll();
+    const noSrc = meals.filter(x => !x.carb || !x.protein).length;
+    toast(`${meals.length} Rezepte importiert${noSrc ? ` · bei ${noSrc} fehlt eine Quelle` : ''}`);
+  }
+
+  function openImport(pre) {
+    pre = pre || {};
+    const body = document.createElement('div');
+    body.className = 'imp';
+    body.innerHTML = `
+      <section class="imp__sec">
+        <h3 class="imp__h">${icon('i-link')}Von einer Rezeptseite</h3>
+        <form class="imp__row" data-f="url">
+          <label class="search"><svg><use href="#i-link"/></svg><input type="url" name="url" placeholder="Link zum Rezept einfügen …" inputmode="url" autocomplete="off" value="${esc(pre.url || '')}"></label>
+          ${navigator.clipboard && navigator.clipboard.readText ? `<button type="button" class="btn btn--ghost" data-act-i="paste">Einfügen</button>` : ''}
+          <button type="submit" class="btn btn--primary">Laden</button>
+        </form>
+        <p class="imp__msg" aria-live="polite"></p>
+        <p class="imp__hint">Gelesen werden die Rezeptdaten der Seite (schema.org) – das bieten die meisten Seiten wie Chefkoch, Cookidoo, Lecker oder Kitchen Stories.</p>
+      </section>
+      <section class="imp__sec">
+        <h3 class="imp__h">${icon('i-search')}Rezept im Web suchen</h3>
+        <form class="imp__row" data-f="search">
+          <label class="search"><svg><use href="#i-search"/></svg><input type="search" name="q" placeholder="z. B. Linsencurry" autocomplete="off"></label>
+        </form>
+        <div class="imp__sites">${SEARCH_SITES.map((x, i) => `<button type="button" class="btn btn--ghost btn--sm" data-site="${i}">${esc(x.label)} ${icon('i-ext')}</button>`).join('')}</div>
+        <div class="imp__own"></div>
+        <p class="imp__hint">Die Suche öffnet sich in einem neuen Tab. Rezept aussuchen, Link kopieren und oben einfügen.</p>
+      </section>
+      <section class="imp__sec">
+        <h3 class="imp__h">${icon('i-note')}Text, Markdown oder Datei</h3>
+        <textarea class="imp__text" rows="6" placeholder="Rezept einfügen, z. B.&#10;&#10;# Linsencurry&#10;Portionen: 2&#10;## Zutaten&#10;- 150 g rote Linsen&#10;## Zubereitung&#10;1. Zwiebel in den Topf geben …"></textarea>
+        <div class="btn-row">
+          <button type="button" class="btn btn--ghost" data-act-i="text">Text übernehmen</button>
+          <button type="button" class="btn btn--ghost" data-act-i="file">Datei wählen …</button>
+          <input type="file" hidden multiple accept=".md,.markdown,.txt,.json,.html,.htm,text/markdown,text/plain,application/json,text/html">
+        </div>
+        <p class="imp__hint">Erkannt werden Markdown (Überschriften „Zutaten“ / „Zubereitung“), einfacher Text und JSON-LD. Mehrere Rezepte in einer .md-Datei mit <code>---</code> trennen.</p>
+      </section>`;
+    const sh = openSheet({ title: 'Rezept importieren', body, size: 'md' });
+    const urlInput = $('[name="url"]', body), msg = $('.imp__msg', body);
+
+    async function loadUrl() {
+      let url = urlInput.value.trim();
+      const found = url.match(/https?:\/\/\S+/);
+      if (found) url = found[0];
+      else if (/^[\w-]+(\.[\w-]+)+\//.test(url)) url = 'https://' + url;
+      if (!/^https?:\/\//.test(url)) { msg.className = 'imp__msg is-err'; msg.textContent = 'Bitte einen vollständigen Link einfügen (https://…).'; urlInput.focus(); return; }
+      urlInput.value = url;
+      const btn = $('[data-f="url"] [type="submit"]', body);
+      btn.disabled = true; btn.textContent = 'Lade …';
+      msg.className = 'imp__msg'; msg.textContent = '';
+      try {
+        const d = await fetchRecipe(url);
+        if (!openDraft(d, sh)) { msg.className = 'imp__msg is-err'; msg.textContent = 'Auf der Seite stehen keine Zutaten oder Schritte.'; }
+      } catch (err) {
+        msg.className = 'imp__msg is-err'; msg.textContent = err.message;
+      } finally { btn.disabled = false; btn.textContent = 'Laden'; }
+    }
+
+    function drawOwn() {
+      const q = $('[name="q"]', body).value.trim().toLowerCase();
+      const hits = q.length < 2 ? [] : state.meals.filter(m => [m.name, m.ingredients.map(x => x.name).join(' ')].join(' ').toLowerCase().includes(q)).slice(0, 5);
+      $('.imp__own', body).innerHTML = hits.length ? `<span class="imp__own-label">Schon im Rezeptbuch:</span>${hits.map(m => `<button type="button" class="link" data-own="${m.id}">${esc(m.name)}</button>`).join(' · ')}` : '';
+    }
+
+    body.addEventListener('submit', e => {
+      e.preventDefault();
+      if (e.target.dataset.f === 'url') loadUrl();
+      if (e.target.dataset.f === 'search') $('[data-site="0"]', body).click();
+    });
+    $('[name="q"]', body).addEventListener('input', drawOwn);
+    body.addEventListener('click', async e => {
+      const site = e.target.closest('[data-site]');
+      if (site) {
+        const q = $('[name="q"]', body).value.trim();
+        if (!q) { toast('Erst einen Suchbegriff eingeben.'); $('[name="q"]', body).focus(); return; }
+        window.open(SEARCH_SITES[+site.dataset.site].url(q), '_blank', 'noopener');
+        setTimeout(() => urlInput.focus({ preventScroll: true }), 300);
+        return;
+      }
+      const own = e.target.closest('[data-own]');
+      if (own) { sh.close(true); openRecipe(own.dataset.own); return; }
+      const b = e.target.closest('[data-act-i]');
+      if (!b) return;
+      if (b.dataset.actI === 'paste') {
+        try { const t = await navigator.clipboard.readText(); if (t) { urlInput.value = t.trim(); if (/https?:\/\//.test(t)) loadUrl(); } }
+        catch (err) { toast('Kein Zugriff auf die Zwischenablage – bitte lange tippen und „Einsetzen“.'); urlInput.focus(); }
+      }
+      if (b.dataset.actI === 'text') {
+        const t = $('.imp__text', body).value;
+        if (!t.trim()) { toast('Erst einen Rezepttext einfügen.'); return; }
+        const link = t.trim().match(/^https?:\/\/\S+$/);
+        if (link) { urlInput.value = link[0]; return loadUrl(); }
+        importTexts([t], sh);
+      }
+      if (b.dataset.actI === 'file') $('input[type="file"]', body).click();
+    });
+    $('input[type="file"]', body).addEventListener('change', async e => {
+      const files = [...e.target.files];
+      e.target.value = '';
+      if (!files.length) return;
+      const texts = await Promise.all(files.map(f => f.text()));
+      importTexts(texts, sh);
+    });
+    if (pre.url && pre.auto) loadUrl();
+    else setTimeout(() => { if (window.matchMedia('(min-width: 821px)').matches) urlInput.focus(); }, 50);
+  }
+  $('#btnImportRecipe').addEventListener('click', () => openImport());
+
   /* ---------- Rezept-Editor ---------- */
   function openEditor(id, opts) {
     opts = opts || {};
-    const m = id ? getMeal(id) : null;
+    const m = id ? getMeal(id) : (opts.draft ? normalizeMeal(Object.assign({}, opts.draft, { id: 'draft' })) : null);
+    const isNew = !id;
     const carbs = [...new Set(state.meals.map(x => x.carb).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'de'));
     const prots = [...new Set(state.meals.map(x => x.protein).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'de'));
     const body = document.createElement('form');
@@ -622,12 +844,12 @@
         <label class="field"><span>Portionen</span><input name="servings" type="number" min="1" max="20" inputmode="numeric" value="${m ? m.servings : 2}"></label>
         <label class="field"><span>Zeit (Min.)</span><input name="time" type="number" min="0" max="999" inputmode="numeric" placeholder="–" value="${m && m.time ? m.time : ''}"></label>
       </div>
-      <label class="field"><span>Zutaten <em>eine pro Zeile, Mengen roh/ungekocht</em></span>
+      <label class="field"><span>Zutaten <em>eine pro Zeile, Mengen roh/ungekocht · Abschnitt mit „## Für die Soße“</em></span>
         <textarea name="ingredients" rows="8" placeholder="200 g Basmatireis&#10;300 g Hähnchenbrust&#10;1 Brokkoli&#10;2 EL Sojasauce&#10;Salz, Pfeffer">${esc(m ? m.ingredients.map(x => N.formatIngredient(x)).join('\n') : '')}</textarea></label>
       <div class="live-nutri" aria-live="polite"></div>
-      <label class="field"><span>Zubereitung <em>ein Schritt pro Zeile</em></span>
+      <label class="field"><span>Zubereitung <em>ein Schritt pro Zeile · Markdown: **fett**, *kursiv*, „## Abschnitt“</em></span>
         <textarea name="steps" rows="6" placeholder="Reis nach Packungsanleitung kochen.&#10;Hähnchen in Streifen schneiden und anbraten.">${esc(m ? m.steps.join('\n') : '')}</textarea></label>
-      <label class="field"><span>Notizen <em>optional</em></span><textarea name="notes" rows="2" placeholder="Variationen, Tipps …">${esc(m ? m.notes : '')}</textarea></label>`;
+      <label class="field"><span>Notizen <em>optional, mit Markdown</em></span><textarea name="notes" rows="3" placeholder="Variationen, Tipps, [Quelle](https://…) …">${esc(m ? m.notes : '')}</textarea></label>`;
     const F = body.elements;
     const live = $('.live-nutri', body);
     // Hauptquellen aus Zutaten ableiten: leere Felder werden automatisch befüllt,
@@ -681,9 +903,9 @@
 
     const foot = document.createElement('div');
     foot.className = 'sheet__foot-inner';
-    foot.innerHTML = `${m ? `<button type="button" class="btn btn--ghost btn--danger" data-act="del">${icon('i-trash')}<span>Löschen</span></button>` : '<span></span>'}
+    foot.innerHTML = `${!isNew ? `<button type="button" class="btn btn--ghost btn--danger" data-act="del">${icon('i-trash')}<span>Löschen</span></button>` : '<span></span>'}
       <div class="btn-row"><button type="button" class="btn btn--ghost" data-act="cancel">Abbrechen</button><button type="button" class="btn btn--primary" data-act="save">Speichern</button></div>`;
-    const sh = openSheet({ title: m ? 'Rezept bearbeiten' : 'Neues Rezept', body, foot, size: 'lg', dirtyGuard: true });
+    const sh = openSheet({ title: !isNew ? 'Rezept bearbeiten' : opts.draft ? 'Importiertes Rezept prüfen' : 'Neues Rezept', body, foot, size: 'lg', dirtyGuard: opts.draft ? 'always' : true });
     setTimeout(() => { if (!m && window.matchMedia('(min-width: 821px)').matches) F.name.focus(); }, 50);
 
     function doSave() {
@@ -693,14 +915,14 @@
       req.forEach(k => { const el = f[k]; el.classList.toggle('is-invalid', !el.value.trim()); if (!el.value.trim() && !bad) bad = el; });
       if (bad) { bad.focus(); toast(bad.name === 'name' ? 'Bitte einen Namen eingeben.' : 'Quelle nicht erkannt – bitte von Hand eintragen oder Zutaten mit Mengen ergänzen.'); return; }
       const meal = normalizeMeal({
-        id: m ? m.id : uid(),
+        id: !isNew ? m.id : uid(),
         name: f.name.value.trim(), carb: f.carb.value.trim(), protein: f.protein.value.trim(),
         type: f.type.value, servings: f.servings.value, time: f.time.value,
         ingredients: f.ingredients.value.split('\n').map(N.parseIngredientLine).filter(Boolean),
-        steps: f.steps.value.split('\n').map(s => s.trim().replace(/^(\d+[.)]|[-•*])\s*/, '')).filter(Boolean),
+        steps: f.steps.value.split('\n').map(s => s.trim().replace(/^(?:\d+[.)]|[-•+]|\*(?=\s))\s*/, '')).filter(Boolean),
         notes: f.notes.value.trim()
       });
-      if (m) {
+      if (!isNew) {
         state.meals[state.meals.findIndex(x => x.id === m.id)] = meal;
         state.days.forEach(d => { // passt das Gericht nicht mehr in einen Slot? dann entfernen
           if (d.haupt === meal.id && !P.isCompatible(meal, 'haupt')) d.haupt = null;
@@ -710,7 +932,7 @@
       if (opts.assignTo && P.isCompatible(meal, opts.assignTo.slot)) state.days[opts.assignTo.day][opts.assignTo.slot] = meal.id;
       save(); sh.close(true); renderAll();
       if (opts.reopen) openRecipe(meal.id, opts.reopen === true ? null : opts.reopen);
-      else toast(m ? 'Rezept gespeichert' : 'Rezept angelegt');
+      else toast(!isNew ? 'Rezept gespeichert' : 'Rezept angelegt', isNew ? { label: 'Öffnen', fn: () => openRecipe(meal.id) } : null);
     }
     foot.addEventListener('click', async e => {
       const b = e.target.closest('[data-act]');
@@ -742,6 +964,7 @@
         if (!m.ingredients.length) { missing.add(m.name); return; }
         const f = persons / m.servings;
         m.ingredients.forEach(ing => {
+          if (ing.head) return;
           const key = N.norm(ing.name).replace(/(en|n|e|s)$/, '') + '|' + (ing.amount == null ? '-' : ing.unit);
           let it = items.get(key);
           if (!it) { it = { key, name: ing.name, unit: ing.unit, amount: ing.amount == null ? null : 0, cat: N.categoryFor(ing.name), from: new Set() }; items.set(key, it); }
@@ -828,12 +1051,6 @@
         <p class="card__text">Die Cloud-Synchronisierung ist noch nicht eingerichtet. Trage die Supabase-URL und den anon-Key in <code>js/config.js</code> ein und führe <code>supabase/schema.sql</code> einmal aus – die Anleitung steht in der README. Bis dahin wird alles nur auf diesem Gerät gespeichert.</p>`;
       return;
     }
-    if (Sync.configError()) {
-      card.innerHTML = `<h2 class="card__title">Konto &amp; Synchronisierung</h2>
-        <div class="callout callout--warn">${icon('i-warn')}<span>${esc(Sync.configError())}</span></div>
-        <p class="card__text">Zu finden in Supabase unter <strong>Project Settings › API Keys</strong>. Danach <code>js/config.js</code> korrigieren und neu hochladen.</p>`;
-      return;
-    }
     const u = Sync.user;
     if (!u) {
       card.innerHTML = `<h2 class="card__title">Konto &amp; Synchronisierung</h2>
@@ -886,12 +1103,12 @@
 
   $('#btnSeed').addEventListener('click', loadSeed);
   $('#btnExport').addEventListener('click', () => {
-    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `essenplaner-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    downloadText(JSON.stringify(state, null, 2), `essenplaner-${new Date().toISOString().slice(0, 10)}.json`, 'application/json');
+  });
+  $('#btnExportMd').addEventListener('click', () => {
+    if (!state.meals.length) return toast('Noch keine Rezepte vorhanden.');
+    const md = [...state.meals].sort((a, b) => a.name.localeCompare(b.name, 'de')).map(R.toMarkdown).join('\n---\n\n');
+    downloadText(md, `rezeptbuch-${new Date().toISOString().slice(0, 10)}.md`, 'text/markdown');
   });
   $('#btnImport').addEventListener('click', () => $('#fileImport').click());
   $('#fileImport').addEventListener('change', e => {
@@ -946,7 +1163,7 @@
     const api = {
       el: layer,
       close: async force => {
-        if (!force && dirtyGuard && snapshotForm(body) !== initial) {
+        if (!force && dirtyGuard && (dirtyGuard === 'always' || snapshotForm(body) !== initial)) {
           if (!await confirmDialog({ title: 'Änderungen verwerfen?', text: 'Du hast ungespeicherte Änderungen.', ok: 'Verwerfen', danger: true })) return;
         }
         const idx = layers.indexOf(api);
@@ -1000,6 +1217,16 @@
 
   setView(location.hash ? location.hash.slice(1) : ui.view, false);
   renderAll();
+
+  // Über „Teilen“ (Android) oder ?url=… geöffnet → Import starten
+  (function handleShared() {
+    const q = new URLSearchParams(location.search);
+    const shared = q.get('url') || ((q.get('text') || '').match(/https?:\/\/\S+/) || [])[0] || '';
+    if (!shared && !q.has('import')) return;
+    history.replaceState(null, '', location.pathname + '#rezepte');
+    setView('rezepte', false);
+    openImport({ url: shared, auto: !!shared });
+  })();
 
   Sync.onStatus((status, msg) => { Sync._msg = msg; renderSyncBadge(status); renderAccount(); });
   Sync.init({

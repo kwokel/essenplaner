@@ -10,6 +10,14 @@
   - Gelb = gleiche Kohlenhydrat- oder Proteinquelle (Hauptmahlzeit) an 2 Tagen in Folge, Rot = 3+ Tage.
 - **Plan füllen** (✦): Füllt eine Woche oder alle 3 Wochen, wahlweise nur Lücken oder komplett neu. Ein Optimierer probiert viele Varianten durch und nimmt die mit den wenigsten Wiederholungen (Quellen an Folgetagen, gleiche Gerichte kurz hintereinander, Haupt = Neben am selben Tag). Mit „Rückgängig“.
 - **Rezeptbuch**: Zutaten (eine pro Zeile, z. B. `200 g Reis`), Arbeitsschritte, Portionen, Zeit, Notizen. In der Rezeptansicht lassen sich die Portionen umrechnen.
+  - **Markdown**: Schritte und Notizen können `**fett**`, `*kursiv*`, Links und Listen enthalten. `## Für die Soße` gliedert Zutaten bzw. Schritte in Abschnitte. Jedes Rezept lässt sich „Als Markdown kopieren“, das ganze Rezeptbuch unter Mehr → Daten als `.md` exportieren.
+  - In der Rezeptansicht steht die (umgerechnete) Menge direkt an jeder Zutat, die in einem Schritt vorkommt.
+- **Rezept importieren** (Rezeptbuch → Importieren):
+  - *Link*: Die App liest die schema.org-Rezeptdaten der Seite (Chefkoch, Cookidoo, Lecker, Kitchen Stories u. v. m.). Das läuft über die Netlify-Funktion `netlify/functions/recipe.mjs`, weil Browser fremde Seiten nicht direkt laden dürfen – lokal geht dieser Weg daher nicht.
+  - *Suche*: Suchbegriff eingeben → Chefkoch, Cookidoo oder Google öffnen sich in einem neuen Tab; Link kopieren und oben einfügen. Treffer aus dem eigenen Rezeptbuch werden direkt angezeigt.
+  - *Text / Datei*: Markdown, einfacher Text, HTML-Quelltext oder JSON-LD einfügen bzw. `.md`/`.txt`/`.json`/`.html` wählen. Mehrere Rezepte in einer `.md`-Datei mit `---` trennen.
+  - Ein importiertes Rezept öffnet sich zuerst im Editor zum Prüfen. Auf Android kann man Links über „Teilen → Essenplaner“ schicken (installierte App).
+- **Kochmodus** („Kochen“ in der Rezeptansicht): Zuerst die Zutatenliste zum Abhaken; sind alle abgehakt, geht es automatisch zur Zubereitung. Dann Schritt für Schritt (Wischen, Pfeiltasten oder Buttons), Zutaten im Text bekommen die Menge passend zur Portionszahl daneben (antippen = ganze Zutat). Zeitangaben und Thermomix-Einstellungen wie `5 Sek./Stufe 5` sind antippbar und starten einen Timer. Der Bildschirm bleibt an, solange der Kochmodus offen ist.
 - **Quellen automatisch**: Kohlenhydrat- und Proteinquelle werden aus den Zutaten erkannt (die Zutat mit den meisten Gramm Kohlenhydraten bzw. Protein). Leere Felder füllt die App selbst. Bei eigener, abweichender Eingabe erscheint nur ein Vorschlag. Varianten wie „Basmatireis“ und „Reis“ oder „Hähnchenbrust“ und „Hähnchen“ zählen bei der Gelb/Rot-Markierung und beim Füllen als dieselbe Quelle.
 - **Nährwerte (Schätzung)**: kcal, Protein, Kohlenhydrate, Fett, Ballaststoffe pro Portion aus einer eingebauten Tabelle mit rund 150 Lebensmittelgruppen (über 500 Bezeichnungen) (`js/nutrition.js`). Die App zeigt an, wie viele Zutaten erkannt wurden. Mengen am besten roh/ungekocht angeben. Einheiten: g, kg, ml, l, EL, TL, Stück, Zehe, Dose, Packung, Becher, Scheibe, Bund, Handvoll, Prise … Bei Dosen/Packungen kann man das Gewicht in Klammern angeben: `1 Dose Kichererbsen (240 g)`.
 - **Einkaufsliste** pro Woche, nach Abteilungen sortiert, auf die Personenzahl umgerechnet, abhakbar, mit Kopieren/Teilen.
@@ -29,7 +37,7 @@ python3 -m http.server 8000
 
 1. Auf [supabase.com](https://supabase.com) ein Projekt anlegen (oder ein bestehendes nehmen).
 2. **SQL Editor → New query** → Inhalt von `supabase/schema.sql` einfügen → **Run**. Das legt die Tabelle `planner_state` mit Row Level Security an (jeder sieht nur seine eigenen Daten) und aktiviert den Live-Abgleich.
-3. **Project Settings → API Keys**: Den „Publishable key“ (`sb_publishable_…`) und die Project URL (Project Settings → Data API bzw. „Connect“) in `js/config.js` eintragen. Bei älteren Projekten funktioniert auch der „anon“-Key. Dieser Schlüssel ist fürs Frontend gedacht und darf öffentlich sein – den „Secret key“ bzw. „service_role“ dagegen niemals eintragen.
+3. **Project Settings → API**: „Project URL“ und den „anon public“-Key in `js/config.js` eintragen. Der anon-Key ist für das Frontend gedacht und darf öffentlich sein.
 4. **Authentication → URL Configuration**: Als „Site URL“ die Netlify-Adresse eintragen (z. B. `https://dein-planer.netlify.app`), damit der Bestätigungslink aus der Registrierungs-Mail dorthin führt.
 5. In der App unter **Mehr → Konto** ein Konto erstellen, Mail bestätigen, anmelden. Auf dem zweiten Gerät mit denselben Daten anmelden.
 
@@ -39,9 +47,9 @@ Tipp: Wer die Registrierung für Fremde sperren will, kann unter **Authenticatio
 
 ## Auf Netlify deployen
 
-**Drag & Drop:** Auf [app.netlify.com](https://app.netlify.com) einloggen → „Add new site → Deploy manually“ → den ganzen Projektordner hineinziehen.
+**Drag & Drop:** Auf [app.netlify.com](https://app.netlify.com) einloggen → „Add new site → Deploy manually“ → den ganzen Projektordner hineinziehen. Achtung: Bei Drag & Drop werden keine Netlify-Funktionen gebaut – der Import per Link braucht den Weg über Git (oder `netlify deploy`).
 
-**Über Git:** Ordner in ein GitHub-Repo pushen → in Netlify „Import an existing project“ → Build-Befehl leer lassen, Publish-Verzeichnis `.` (steht schon in `netlify.toml`).
+**Über Git:** Ordner in ein GitHub-Repo pushen → in Netlify „Import an existing project“ → Build-Befehl leer lassen, Publish-Verzeichnis `.` (steht schon in `netlify.toml`, ebenso der Funktionen-Ordner `netlify/functions`).
 
 ## Dateien
 
@@ -54,9 +62,12 @@ js/config.js             Supabase-Zugangsdaten
 js/app.js                Oberfläche
 js/planner.js            Markierung, Abwechslungs-Score, Auto-Füllen
 js/nutrition.js          Nährwerttabelle, Zutaten-Parser
+js/recipe-tools.js       Markdown, Import-Parser (Markdown/Text/JSON-LD), Zutaten in Schritten erkennen
+js/cook.js               Kochmodus inkl. Timer
 js/seed.js               17 Beispielrezepte
 js/sync.js               Supabase-Sync
 supabase/schema.sql      Tabelle + Rechte
+netlify/functions/recipe.mjs  Lädt Rezeptseiten für den Link-Import
 ```
 
 ## Datenmodell
@@ -68,8 +79,8 @@ supabase/schema.sql      Tabelle + Rechte
   "meals": [{
     "id": "abc123", "name": "Hähnchen-Bowl", "carb": "Reis", "protein": "Hähnchen",
     "type": "beide", "servings": 2, "time": 30,
-    "ingredients": [{ "amount": 150, "unit": "g", "name": "Basmatireis" }],
-    "steps": ["Reis kochen.", "…"], "notes": ""
+    "ingredients": [{ "amount": 150, "unit": "g", "name": "Basmatireis" }, { "amount": null, "unit": "", "name": "Für die Soße", "head": true }],
+    "steps": ["Reis kochen.", "## Soße", "…"], "notes": ""
   }],
   "days": [{ "haupt": "abc123", "neben": null, "note": "" }],
   "shopping": { "w0": { "basmatirei|g": true } },

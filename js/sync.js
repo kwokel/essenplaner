@@ -26,32 +26,15 @@
     return !!(c.SUPABASE_URL && c.SUPABASE_ANON_KEY);
   }
 
-  // „https://xyz.supabase.co/rest/v1/“ -> „https://xyz.supabase.co“
-  function cleanUrl(u) {
-    return String(u || '').trim().replace(/\/(rest|auth)\/v1\/?.*$/i, '').replace(/\/+$/, '');
-  }
-
-  // Liefert einen verständlichen Fehlertext, wenn die Zugangsdaten nicht passen können
-  function configError() {
-    if (!isConfigured()) return '';
-    const c = root.EP_CONFIG;
-    const url = cleanUrl(c.SUPABASE_URL), key = String(c.SUPABASE_ANON_KEY).trim();
-    if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(url)) return 'Die SUPABASE_URL sieht nicht richtig aus. Sie muss die Form https://<projekt>.supabase.co haben.';
-    if (/^sb_secret_/i.test(key)) return 'In config.js steht der geheime „Secret key“. Der darf nie ins Frontend! Bitte in Supabase sofort neu erzeugen (rotieren) und stattdessen den „Publishable key“ eintragen.';
-    if (!/^sb_publishable_/i.test(key) && !/^eyJ/.test(key)) return 'Der eingetragene Schlüssel ist kein Supabase-API-Key. Benötigt wird der „Publishable key“ (beginnt mit sb_publishable_) bzw. bei älteren Projekten der „anon“-Key (beginnt mit eyJ).';
-    return '';
-  }
-
   async function init(handlers) {
     h = handlers || {};
     if (!isConfigured()) { setStatus('off'); return; }
-    if (configError()) { setStatus('error', configError()); return; }
     if (!root.supabase || !root.supabase.createClient) {
       setStatus('error', 'Supabase-Bibliothek konnte nicht geladen werden (offline?).');
       return;
     }
     const c = root.EP_CONFIG;
-    client = root.supabase.createClient(cleanUrl(c.SUPABASE_URL), String(c.SUPABASE_ANON_KEY).trim(), {
+    client = root.supabase.createClient(c.SUPABASE_URL, c.SUPABASE_ANON_KEY, {
       auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
     });
     const { data } = await client.auth.getSession();
@@ -187,7 +170,7 @@
   }
 
   root.EPSync = {
-    init, isConfigured, configError, schedulePush, reconcile, signIn, signUp, signOut,
+    init, isConfigured, schedulePush, reconcile, signIn, signUp, signOut,
     onStatus: fn => { listeners.push(fn); fn(status, message, user); },
     get user() { return user; },
     get status() { return status; }
