@@ -544,6 +544,8 @@ mark { background: var(--warn-bg); color: inherit; padding: 0 2px; border-radius
 .imp__msg { margin: 0; font-size: 13.5px; color: var(--text-2); }
 .imp__msg:empty { display: none; }
 .imp__msg.is-err { color: var(--danger-fg); font-weight: 600; }
+.imp__bm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 2px 0 4px; }
+.imp__bm [data-bm] { cursor: grab; }
 .imp__sites { display: flex; flex-wrap: wrap; gap: 6px; }
 .imp__sites .ico { width: 14px; height: 14px; color: var(--text-3); }
 .imp__own { font-size: 13.5px; color: var(--text-2); }

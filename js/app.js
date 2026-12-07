@@ -149,7 +149,7 @@
     const b = e.target.closest('[data-nav]');
     if (b) setView(b.dataset.nav);
   });
-  window.addEventListener('hashchange', () => setView(location.hash.slice(1), false));
+  window.addEventListener('hashchange', () => { if (!takeBookmarkletImport()) setView(location.hash.slice(1), false); });
 
   /* =========================================================
      Plan
@@ -644,19 +644,8 @@
   const isLocal = () => location.protocol === 'file:' || /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
 
   async function fetchRecipe(url) {
-    let fnErr = null;
-    if (location.protocol !== 'file:') {
-      try {
-        const res = await fetch('/api/recipe?url=' + encodeURIComponent(url), { headers: { Accept: 'application/json' } });
-        if ((res.headers.get('content-type') || '').includes('application/json')) {
-          const j = await res.json();
-          if (j.recipe) return R.fromSchema(j.recipe, j.url || url);
-          fnErr = j.error || 'Import fehlgeschlagen.';
-          if (res.status === 400 || res.status === 422) throw Object.assign(new Error(fnErr), { final: true });
-        }
-      } catch (e) { if (e.final) throw e; }
-    }
-    // Fallback: direkt laden – klappt nur, wenn die Seite das erlaubt (CORS)
+    // Ohne Server geht nur der direkte Abruf – den erlauben die wenigsten Seiten (CORS).
+    // Für alle anderen gibt es das Lesezeichen „→ Essenplaner“ (siehe bookmarkletCode).
     try {
       const res = await fetch(url);
       const node = R.extractRecipeFromHtml(await res.text());
@@ -664,10 +653,38 @@
       throw Object.assign(new Error('Auf dieser Seite wurde kein Rezept gefunden.'), { final: true });
     } catch (e) {
       if (e.final) throw e;
-      throw new Error(fnErr || (isLocal()
-        ? 'Der Link-Import läuft über eine Server-Funktion und geht in der lokalen Version nicht. Alternative: Rezepttext kopieren und unten einfügen.'
-        : 'Die Seite ließ sich nicht laden. Alternative: Rezepttext kopieren und unten einfügen.'));
+      throw new Error('Diese Seite lässt sich nicht direkt laden. Öffne das Rezept und tippe dort auf das Lesezeichen „→ Essenplaner“ – oder kopiere den Rezepttext unten hinein.');
     }
+  }
+
+  // Lesezeichen-Code: läuft auf der Rezeptseite, liest das schema.org-Rezept und öffnet damit den Essenplaner.
+  // Die Daten stehen hinter dem #, werden also an keinen Server geschickt.
+  const appUrl = () => location.href.split('#')[0].split('?')[0];
+  function bookmarkletCode() {
+    const src = `(()=>{const A=${JSON.stringify(appUrl())};` +
+      `const f=(d,n)=>{if(!d||typeof d!='object'||n>6)return null;if(Array.isArray(d)){for(const x of d){const r=f(x,n+1);if(r)return r}return null}` +
+      `if([].concat(d['@type']||[]).some(t=>/Recipe$/i.test(String(t))))return d;` +
+      `for(const k of['@graph','mainEntity','mainEntityOfPage','itemListElement','item'])if(d[k]){const r=f(d[k],n+1);if(r)return r}return null};` +
+      `let r=null;for(const s of document.querySelectorAll('script[type*="ld+json"]')){try{r=f(JSON.parse(s.textContent),0)}catch(e){}if(r)break}` +
+      `if(!r){alert('Auf dieser Seite wurde kein Rezept gefunden. Tipp: Rezepttext kopieren und im Essenplaner einfügen.');return}` +
+      `const o={};['@type','name','headline','description','recipeYield','yield','totalTime','prepTime','cookTime','recipeIngredient','ingredients','recipeInstructions','instructions','recipeCategory','recipeCuisine','keywords'].forEach(k=>{if(r[k]!=null)o[k]=r[k]});` +
+      `const b=btoa(unescape(encodeURIComponent(JSON.stringify({recipe:o,url:location.href})))).replace(/[+]/g,'-').replace(/[/]/g,'_').replace(/=+$/,'');` +
+      `location.href=A+'\\x23import='+b})()`;
+    return 'javascript:' + src;
+  }
+
+  // Vom Lesezeichen übergebenes Rezept (#import=…) übernehmen
+  function takeBookmarkletImport() {
+    const m = location.hash.match(/^#import=([\w-]+)$/);
+    if (!m) return false;
+    history.replaceState(null, '', location.pathname + location.search + '#rezepte');
+    setView('rezepte', false);
+    try {
+      const b64 = m[1].replace(/-/g, '+').replace(/_/g, '/');
+      const j = JSON.parse(decodeURIComponent(escape(atob(b64))));
+      openDraft(R.fromSchema(j.recipe, j.url));
+    } catch (e) { toast('Das Rezept vom Lesezeichen ließ sich nicht lesen.'); }
+    return true;
   }
 
   // Mehrere Rezepte in einer Markdown-Datei (durch --- getrennt, jedes mit „# Name“)
@@ -724,7 +741,12 @@
           <button type="submit" class="btn btn--primary">Laden</button>
         </form>
         <p class="imp__msg" aria-live="polite"></p>
-        <p class="imp__hint">Gelesen werden die Rezeptdaten der Seite (schema.org) – das bieten die meisten Seiten wie Chefkoch, Cookidoo, Lecker oder Kitchen Stories.</p>
+        <p class="imp__hint">Das klappt nur bei wenigen Seiten direkt. Zuverlässiger ist das Lesezeichen:</p>
+        <div class="imp__bm">
+          <a class="btn btn--ghost" data-bm href="#" title="In die Lesezeichenleiste ziehen">${icon('i-book')}→ Essenplaner</a>
+          <button type="button" class="btn btn--ghost btn--sm" data-act-i="bmcopy">Code kopieren</button>
+        </div>
+        <p class="imp__hint"><strong>Am Computer:</strong> Den Knopf „→ Essenplaner“ in die Lesezeichenleiste ziehen. <strong>Am iPhone:</strong> „Code kopieren“, dann in Safari irgendeine Seite als Lesezeichen sichern, das Lesezeichen bearbeiten und die Adresse durch den kopierten Code ersetzen.<br>Danach auf einer Rezeptseite (Chefkoch, Cookidoo, Lecker …) das Lesezeichen antippen – das Rezept öffnet sich hier im Editor.</p>
       </section>
       <section class="imp__sec">
         <h3 class="imp__h">${icon('i-search')}Rezept im Web suchen</h3>
@@ -733,7 +755,7 @@
         </form>
         <div class="imp__sites">${SEARCH_SITES.map((x, i) => `<button type="button" class="btn btn--ghost btn--sm" data-site="${i}">${esc(x.label)} ${icon('i-ext')}</button>`).join('')}</div>
         <div class="imp__own"></div>
-        <p class="imp__hint">Die Suche öffnet sich in einem neuen Tab. Rezept aussuchen, Link kopieren und oben einfügen.</p>
+        <p class="imp__hint">Die Suche öffnet sich in einem neuen Tab. Rezept aussuchen und dort das Lesezeichen „→ Essenplaner“ antippen.</p>
       </section>
       <section class="imp__sec">
         <h3 class="imp__h">${icon('i-note')}Text, Markdown oder Datei</h3>
@@ -746,6 +768,9 @@
         <p class="imp__hint">Erkannt werden Markdown (Überschriften „Zutaten“ / „Zubereitung“), einfacher Text und JSON-LD. Mehrere Rezepte in einer .md-Datei mit <code>---</code> trennen.</p>
       </section>`;
     const sh = openSheet({ title: 'Rezept importieren', body, size: 'md' });
+    const bm = $('[data-bm]', body);
+    bm.href = bookmarkletCode();
+    bm.addEventListener('click', e => { e.preventDefault(); toast('In die Lesezeichenleiste ziehen – nicht anklicken.'); });
     const urlInput = $('[name="url"]', body), msg = $('.imp__msg', body);
 
     async function loadUrl() {
@@ -791,6 +816,11 @@
       if (own) { sh.close(true); openRecipe(own.dataset.own); return; }
       const b = e.target.closest('[data-act-i]');
       if (!b) return;
+      if (b.dataset.actI === 'bmcopy') {
+        try { await navigator.clipboard.writeText(bookmarkletCode()); toast('Lesezeichen-Code kopiert.'); }
+        catch (err) { $('.imp__text', body).value = bookmarkletCode(); toast('Kopieren ging nicht – der Code steht jetzt unten im Textfeld.'); }
+        return;
+      }
       if (b.dataset.actI === 'paste') {
         try { const t = await navigator.clipboard.readText(); if (t) { urlInput.value = t.trim(); if (/https?:\/\//.test(t)) loadUrl(); } }
         catch (err) { toast('Kein Zugriff auf die Zwischenablage – bitte lange tippen und „Einsetzen“.'); urlInput.focus(); }
@@ -1217,6 +1247,7 @@
 
   setView(location.hash ? location.hash.slice(1) : ui.view, false);
   renderAll();
+  takeBookmarkletImport();
 
   // Über „Teilen“ (Android) oder ?url=… geöffnet → Import starten
   (function handleShared() {

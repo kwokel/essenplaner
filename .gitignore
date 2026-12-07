@@ -7,7 +7,7 @@ supabase/
 # macOS
 .DS_Store
 
-# Netlify (lokale CLI-Daten)
+# Lokale CLI-Daten
 .netlify/
 
 # Persönliche Notizen
