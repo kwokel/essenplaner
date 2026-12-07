@@ -38,7 +38,7 @@ python3 -m http.server 8000
 1. Auf [supabase.com](https://supabase.com) ein Projekt anlegen (oder ein bestehendes nehmen).
 2. **SQL Editor → New query** → Inhalt von `supabase/schema.sql` einfügen → **Run**. Das legt die Tabelle `planner_state` mit Row Level Security an (jeder sieht nur seine eigenen Daten) und aktiviert den Live-Abgleich.
 3. **Project Settings → API**: „Project URL“ und den „anon public“-Key in `js/config.js` eintragen. Der anon-Key ist für das Frontend gedacht und darf öffentlich sein.
-4. **Authentication → URL Configuration**: Als „Site URL“ die Netlify-Adresse eintragen (z. B. `https://dein-planer.netlify.app`), damit der Bestätigungslink aus der Registrierungs-Mail dorthin führt.
+4. **Authentication → URL Configuration**: Als „Site URL“ die Adresse der App eintragen (z. B. `https://essenplaner.pages.dev` bei Cloudflare), damit der Bestätigungslink aus der Registrierungs-Mail dorthin führt.
 5. In der App unter **Mehr → Konto** ein Konto erstellen, Mail bestätigen, anmelden. Auf dem zweiten Gerät mit denselben Daten anmelden.
 
 So funktioniert der Sync: Alles wird immer zuerst lokal gespeichert (funktioniert also auch offline) und ca. 1 Sekunde nach jeder Änderung in Supabase gespiegelt. Andere angemeldete Geräte bekommen die Änderung live. Wurden auf beiden Seiten unabhängig voneinander Änderungen gemacht (z. B. beim ersten Login), fragt die App, welcher Stand gelten soll.

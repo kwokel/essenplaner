@@ -647,7 +647,7 @@
     let fnErr = null;
     if (location.protocol !== 'file:') {
       try {
-        const res = await fetch('/.netlify/functions/recipe?url=' + encodeURIComponent(url), { headers: { Accept: 'application/json' } });
+        const res = await fetch('/api/recipe?url=' + encodeURIComponent(url), { headers: { Accept: 'application/json' } });
         if ((res.headers.get('content-type') || '').includes('application/json')) {
           const j = await res.json();
           if (j.recipe) return R.fromSchema(j.recipe, j.url || url);
@@ -665,7 +665,7 @@
     } catch (e) {
       if (e.final) throw e;
       throw new Error(fnErr || (isLocal()
-        ? 'Der Link-Import läuft über die Netlify-Funktion und geht in der lokalen Version nicht. Alternative: Rezepttext kopieren und unten einfügen.'
+        ? 'Der Link-Import läuft über eine Server-Funktion und geht in der lokalen Version nicht. Alternative: Rezepttext kopieren und unten einfügen.'
         : 'Die Seite ließ sich nicht laden. Alternative: Rezepttext kopieren und unten einfügen.'));
     }
   }
