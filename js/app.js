@@ -141,7 +141,11 @@
     if (!['plan', 'rezepte', 'einkauf', 'mehr'].includes(v)) v = 'plan';
     ui.view = v; saveUi();
     $('#app').dataset.view = v;
-    $$('[data-nav]').forEach(b => b.classList.toggle('is-active', b.dataset.nav === v));
+    $$('[data-nav]').forEach(b => {
+      const on = b.dataset.nav === v;
+      b.classList.toggle('is-active', on);
+      if (on && !b.classList.contains('sync-badge')) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    });
     if (push !== false && location.hash !== '#' + v) history.replaceState(null, '', '#' + v);
     window.scrollTo(0, 0);
   }
@@ -485,7 +489,7 @@
      Rezeptbuch
      ========================================================= */
   function renderRecipes() {
-    $$('#recipeFilter [data-filter]').forEach(b => b.classList.toggle('is-active', b.dataset.filter === ui.recipeFilter));
+    $$('#recipeFilter [data-filter]').forEach(b => { const on = b.dataset.filter === ui.recipeFilter; b.classList.toggle('is-active', on); b.setAttribute('aria-pressed', on); });
     const q = ($('#recipeSearch').value || '').trim().toLowerCase();
     const grid = $('#recipeGrid');
     if (!state.meals.length) {
@@ -735,23 +739,32 @@
     body.innerHTML = `
       <section class="imp__sec">
         <h3 class="imp__h">${icon('i-link')}Von einer Rezeptseite</h3>
-        <form class="imp__row" data-f="url">
-          <label class="search"><svg><use href="#i-link"/></svg><input type="url" name="url" placeholder="Link zum Rezept einfügen …" inputmode="url" autocomplete="off" value="${esc(pre.url || '')}"></label>
-          ${navigator.clipboard && navigator.clipboard.readText ? `<button type="button" class="btn btn--ghost" data-act-i="paste">Einfügen</button>` : ''}
-          <button type="submit" class="btn btn--primary">Laden</button>
-        </form>
-        <p class="imp__msg" aria-live="polite"></p>
-        <p class="imp__hint">Das klappt nur bei wenigen Seiten direkt. Zuverlässiger ist das Lesezeichen:</p>
+        <p class="imp__lead">Mit dem Lesezeichen „→ Essenplaner“ holst du ein Rezept direkt von der Seite, auf der du gerade bist – Chefkoch, Cookidoo, Lecker und die meisten anderen.</p>
         <div class="imp__bm">
-          <a class="btn btn--ghost" data-bm href="#" title="In die Lesezeichenleiste ziehen">${icon('i-book')}→ Essenplaner</a>
-          <button type="button" class="btn btn--ghost btn--sm" data-act-i="bmcopy">Code kopieren</button>
+          <a class="btn btn--primary imp__bm-drag" data-bm href="#" title="In die Lesezeichenleiste ziehen">${icon('i-import')}→ Essenplaner</a>
+          <button type="button" class="btn btn--ghost imp__bm-copy" data-act-i="bmcopy">${icon('i-note')}<span>Lesezeichen-Code kopieren</span></button>
         </div>
-        <p class="imp__hint"><strong>Am Computer:</strong> Den Knopf „→ Essenplaner“ in die Lesezeichenleiste ziehen. <strong>Am iPhone:</strong> „Code kopieren“, dann in Safari irgendeine Seite als Lesezeichen sichern, das Lesezeichen bearbeiten und die Adresse durch den kopierten Code ersetzen.<br>Danach auf einer Rezeptseite (Chefkoch, Cookidoo, Lecker …) das Lesezeichen antippen – das Rezept öffnet sich hier im Editor.</p>
+        <details class="imp__how">
+          <summary>So richtest du das Lesezeichen ein</summary>
+          <div class="imp__how-body">
+            <p class="imp__how-dev"><strong>Am Computer</strong></p>
+            <ol><li>Den grünen Knopf „→ Essenplaner“ in die Lesezeichenleiste ziehen.</li><li>Auf einer Rezeptseite das Lesezeichen anklicken.</li></ol>
+            <p class="imp__how-dev"><strong>Am iPhone (Safari)</strong></p>
+            <ol><li>„Lesezeichen-Code kopieren“ tippen.</li><li>Irgendeine Seite als Lesezeichen sichern (Teilen → Lesezeichen hinzufügen).</li><li>Lesezeichen bearbeiten, Name „→ Essenplaner“, Adresse durch den kopierten Code ersetzen.</li><li>Auf einer Rezeptseite: Adressleiste antippen, „Essenplaner“ tippen und das Lesezeichen wählen.</li></ol>
+          </div>
+        </details>
+        <form class="imp__row imp__row--url" data-f="url">
+          <label class="search search--sm"><svg aria-hidden="true"><use href="#i-link"/></svg><input type="url" name="url" aria-label="Link zum Rezept" placeholder="Oder Link einfügen …" inputmode="url" autocomplete="off" value="${esc(pre.url || '')}"></label>
+          ${navigator.clipboard && navigator.clipboard.readText ? `<button type="button" class="btn btn--ghost btn--sm" data-act-i="paste">Einfügen</button>` : ''}
+          <button type="submit" class="btn btn--ghost btn--sm">Laden</button>
+        </form>
+        <p class="imp__msg" role="status" aria-live="polite"></p>
+        <p class="imp__hint">Ein eingefügter Link klappt nur bei wenigen Seiten – das Lesezeichen funktioniert fast überall.</p>
       </section>
       <section class="imp__sec">
         <h3 class="imp__h">${icon('i-search')}Rezept im Web suchen</h3>
         <form class="imp__row" data-f="search">
-          <label class="search"><svg><use href="#i-search"/></svg><input type="search" name="q" placeholder="z. B. Linsencurry" autocomplete="off"></label>
+          <label class="search"><svg aria-hidden="true"><use href="#i-search"/></svg><input type="search" name="q" aria-label="Rezept im Web suchen" placeholder="z. B. Linsencurry" autocomplete="off"></label>
         </form>
         <div class="imp__sites">${SEARCH_SITES.map((x, i) => `<button type="button" class="btn btn--ghost btn--sm" data-site="${i}">${esc(x.label)} ${icon('i-ext')}</button>`).join('')}</div>
         <div class="imp__own"></div>
@@ -759,7 +772,7 @@
       </section>
       <section class="imp__sec">
         <h3 class="imp__h">${icon('i-note')}Text, Markdown oder Datei</h3>
-        <textarea class="imp__text" rows="6" placeholder="Rezept einfügen, z. B.&#10;&#10;# Linsencurry&#10;Portionen: 2&#10;## Zutaten&#10;- 150 g rote Linsen&#10;## Zubereitung&#10;1. Zwiebel in den Topf geben …"></textarea>
+        <textarea class="imp__text" rows="6" aria-label="Rezepttext" placeholder="Rezept einfügen, z. B.&#10;&#10;# Linsencurry&#10;Portionen: 2&#10;## Zutaten&#10;- 150 g rote Linsen&#10;## Zubereitung&#10;1. Zwiebel in den Topf geben …"></textarea>
         <div class="btn-row">
           <button type="button" class="btn btn--ghost" data-act-i="text">Text übernehmen</button>
           <button type="button" class="btn btn--ghost" data-act-i="file">Datei wählen …</button>
@@ -770,7 +783,7 @@
     const sh = openSheet({ title: 'Rezept importieren', body, size: 'md' });
     const bm = $('[data-bm]', body);
     bm.href = bookmarkletCode();
-    bm.addEventListener('click', e => { e.preventDefault(); toast('In die Lesezeichenleiste ziehen – nicht anklicken.'); });
+    bm.addEventListener('click', e => { e.preventDefault(); toast('Diesen Knopf in die Lesezeichenleiste ziehen – Anleitung darunter.'); const d = $('.imp__how', body); d.open = true; });
     const urlInput = $('[name="url"]', body), msg = $('.imp__msg', body);
 
     async function loadUrl() {
@@ -809,7 +822,6 @@
         const q = $('[name="q"]', body).value.trim();
         if (!q) { toast('Erst einen Suchbegriff eingeben.'); $('[name="q"]', body).focus(); return; }
         window.open(SEARCH_SITES[+site.dataset.site].url(q), '_blank', 'noopener');
-        setTimeout(() => urlInput.focus({ preventScroll: true }), 300);
         return;
       }
       const own = e.target.closest('[data-own]');
@@ -842,7 +854,7 @@
       importTexts(texts, sh);
     });
     if (pre.url && pre.auto) loadUrl();
-    else setTimeout(() => { if (window.matchMedia('(min-width: 821px)').matches) urlInput.focus(); }, 50);
+
   }
   $('#btnImportRecipe').addEventListener('click', () => openImport());
 
@@ -1069,8 +1081,9 @@
   function renderSyncBadge(status) {
     const b = $('#syncBadge');
     b.className = 'sync-badge sync-badge--' + status;
-    b.innerHTML = `${icon('i-cloud')}<span>${STATUS_TEXT[status] || ''}</span>`;
+    b.innerHTML = `${icon('i-cloud')}<span aria-hidden="true">${STATUS_TEXT[status] || ''}</span>`;
     b.title = STATUS_TEXT[status] || '';
+    b.setAttribute('aria-label', 'Synchronisierung: ' + (STATUS_TEXT[status] || 'unbekannt'));
   }
 
   function renderAccount() {
@@ -1175,10 +1188,11 @@
      ========================================================= */
   const layers = [];
   function openSheet({ title, subtitle, body, foot, size, dirtyGuard }) {
+    const opener = document.activeElement;
     const layer = document.createElement('div');
     layer.className = 'layer';
     layer.innerHTML = `<div class="layer__overlay"></div>
-      <div class="sheet sheet--${size || 'md'}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+      <div class="sheet sheet--${size || 'md'}" role="dialog" aria-modal="true" aria-label="${esc(title)}" tabindex="-1">
         <div class="sheet__grip" aria-hidden="true"></div>
         <header class="sheet__head"><div class="sheet__titles"><h2>${esc(title)}</h2>${subtitle ? `<p>${esc(subtitle)}</p>` : ''}</div>
           <button class="icon-btn sheet__close" aria-label="Schließen">${icon('i-close')}</button></header>
@@ -1201,16 +1215,36 @@
         layer.classList.add('is-leaving');
         setTimeout(() => layer.remove(), 160);
         if (!layers.length) document.body.classList.remove('has-layer');
+        // Fokus zurück zum Auslöser (oder zum obersten noch offenen Dialog)
+        const back = opener && opener.isConnected && opener !== document.body ? opener : (layers.length ? $('.sheet', layers[layers.length - 1].el) : null);
+        if (back) back.focus({ preventScroll: true });
       }
     };
     layers.push(api);
-    requestAnimationFrame(() => layer.classList.add('is-open'));
+    requestAnimationFrame(() => {
+      layer.classList.add('is-open');
+      // Fokus in den Dialog holen, sofern der Inhalt ihn nicht schon selbst gesetzt hat
+      if (!layer.contains(document.activeElement)) $('.sheet', layer).focus({ preventScroll: true });
+    });
     $('.layer__overlay', layer).addEventListener('click', () => api.close());
     $('.sheet__close', layer).addEventListener('click', () => api.close());
     return api;
   }
   function snapshotForm(el) { return $$('input, textarea, select', el).map(x => x.type === 'checkbox' ? x.checked : x.value).join('\u0001'); }
-  document.addEventListener('keydown', e => { if (e.key === 'Escape' && layers.length) layers[layers.length - 1].close(); });
+  document.addEventListener('keydown', e => {
+    if (!layers.length) return;
+    const top = layers[layers.length - 1].el;
+    if (e.key === 'Escape') { layers[layers.length - 1].close(); return; }
+    if (e.key !== 'Tab') return;
+    // Tab-Taste im obersten Dialog halten
+    const f = $$('a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])', top)
+      .filter(el => el.offsetParent !== null);
+    if (!f.length) { e.preventDefault(); return; }
+    const first = f[0], last = f[f.length - 1];
+    if (!top.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+    else if (e.shiftKey && (document.activeElement === first || document.activeElement === $('.sheet', top))) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  });
 
   function confirmDialog({ title, text, ok, cancel, danger }) {
     return new Promise(resolve => {
