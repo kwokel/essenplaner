@@ -1,0 +1,14 @@
+# Nicht als Webseite ausliefern
+.git
+.gitignore
+.assetsignore
+.DS_Store
+src
+netlify
+netlify.toml
+wrangler.jsonc
+node_modules
+supabase
+README.md
+Backlog.md
+Essenliste.md
