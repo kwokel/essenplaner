@@ -4,11 +4,13 @@
 
 ## Funktionen
 
-- **Plan**: 3 Wochen × 7 Tage, je Haupt- und Nebenmahlzeit, Notiz pro Tag. Eine Woche wird auf einmal gezeigt (Umschalter W1–W3).
+- **Plan**: 3 Wochen × 7 Tage, je eine Hauptmahlzeit (vollständig) und eine leichte Kost, Notiz pro Tag. Eine Woche wird auf einmal gezeigt (Umschalter W1–W3).
   - Desktop: Rezepte per Drag & Drop aus der Seitenleiste ziehen; zwischen Tagen verschieben (belegte Plätze werden getauscht); zurück in die Leiste ziehen = entfernen.
   - Überall: Auf „Hinzufügen“ tippen → Auswahl, **sortiert nach Abwechslung** inkl. Hinweisen wie „Reis wie am Vortag“.
   - Gelb = gleiche Kohlenhydrat- oder Proteinquelle (Hauptmahlzeit) an 2 Tagen in Folge, Rot = 3+ Tage.
-- **Plan füllen** (✦): Füllt eine Woche oder alle 3 Wochen, wahlweise nur Lücken oder komplett neu. Ein Optimierer probiert viele Varianten durch und nimmt die mit den wenigsten Wiederholungen (Quellen an Folgetagen, gleiche Gerichte kurz hintereinander, Haupt = Neben am selben Tag). Mit „Rückgängig“.
+- **Rezept-Kategorien**: *Hauptgericht* (vollständige Mahlzeit), *Braucht Beilage* (z. B. Hähnchenschnitzel), *Beilage* und *Leichte Kost*. Auf dem Platz „Haupt“ steht ein Hauptgericht oder ein Gericht + Beilage, auf „Leicht“ immer leichte Kost. Bei Gerichten mit Beilage kommt die Kohlenhydratquelle aus der Beilage.
+- **Fixieren** (Schloss): Gerichte, die du selbst einträgst, werden automatisch fixiert; das Schloss löst bzw. setzt die Fixierung. Bei „Plan füllen“ bleiben fixierte Gerichte stehen, der Rest wird passend dazu neu geplant. So lässt sich eine Woche Schritt für Schritt aufbauen.
+- **Plan füllen** (✦): Plant eine Woche oder alle 3 Wochen um die fixierten Gerichte herum neu und kombiniert Gerichte, die eine Beilage brauchen, mit einer passenden Beilage. Ein Optimierer probiert viele Varianten durch und nimmt die mit den wenigsten Wiederholungen (Protein- vor Kohlenhydratquelle an Folgetagen, gleiche Gerichte und Beilagen kurz hintereinander). Mit „Rückgängig“.
 - **Rezeptbuch**: Zutaten (eine pro Zeile, z. B. `200 g Reis`), Arbeitsschritte, Portionen, Zeit, Notizen. In der Rezeptansicht lassen sich die Portionen umrechnen.
   - **Markdown**: Schritte und Notizen können `**fett**`, `*kursiv*`, Links und Listen enthalten. `## Für die Soße` gliedert Zutaten bzw. Schritte in Abschnitte. Jedes Rezept lässt sich „Als Markdown kopieren“, das ganze Rezeptbuch unter Mehr → Daten als `.md` exportieren.
   - In der Rezeptansicht steht die (umgerechnete) Menge direkt an jeder Zutat, die in einem Schritt vorkommt.
@@ -71,18 +73,20 @@ supabase/schema.sql      Tabelle + Rechte
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "updatedAt": 1730930000000,
   "meals": [{
     "id": "abc123", "name": "Hähnchen-Bowl", "carb": "Reis", "protein": "Hähnchen",
-    "type": "beide", "servings": 2, "time": 30,
+    "type": "haupt", "servings": 2, "time": 30,
     "ingredients": [{ "amount": 150, "unit": "g", "name": "Basmatireis" }, { "amount": null, "unit": "", "name": "Für die Soße", "head": true }],
     "steps": ["Reis kochen.", "## Soße", "…"], "notes": ""
   }],
-  "days": [{ "haupt": "abc123", "neben": null, "note": "" }],
+  "days": [{ "haupt": "abc123", "beilage": null, "neben": null, "note": "", "fix": { "haupt": true, "beilage": false, "neben": false } }],
   "shopping": { "w0": { "basmatirei|g": true } },
   "settings": { "persons": 2 }
 }
 ```
+
+`type`: `haupt` (Hauptgericht), `komponente` (braucht Beilage), `beilage`, `leicht` (leichte Kost). Ältere Stände (`beide`/`neben`) werden beim Laden automatisch umgestellt: `beide` → `haupt`, `neben` → `leicht`.
 
 `days` hat immer 21 Einträge – der Plan ist eine wiederverwendbare 3-Wochen-Rotation, nicht an Kalenderdaten gebunden.

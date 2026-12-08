@@ -152,7 +152,9 @@ code { font-size: .88em; background: var(--surface-3); padding: 1px 5px; border-
 
 .type-pill { font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--text-3); }
 .type-pill--haupt { color: var(--accent); }
-.type-pill--neben { color: #7A5A12; }
+.type-pill--komponente { color: var(--accent); }
+.type-pill--beilage { color: #5B6B1E; }
+.type-pill--leicht { color: #7A5A12; }
 
 /* ---------- Inputs ---------- */
 .search {
@@ -309,6 +311,44 @@ code { font-size: .88em; background: var(--surface-3); padding: 1px 5px; border-
 }
 .slot-add:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
 .slot-add svg { width: 16px; height: 16px; }
+
+/* Fixieren (Schloss) */
+.slot__head { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-height: 22px; margin-bottom: -3px; }
+.slot.is-fixed .slot__label { color: var(--accent); }
+.lock {
+  width: 24px; height: 22px; padding: 0; flex: none;
+  display: grid; place-items: center; border: 0; border-radius: 8px;
+  background: transparent; color: var(--text-3); opacity: .55; transition: opacity .12s, background .12s, color .12s;
+}
+.lock svg { width: 15px; height: 15px; }
+.slot:hover .lock, .lock:focus-visible { opacity: 1; }
+.lock:hover { background: var(--surface-3); color: var(--text); }
+.lock.is-on { opacity: 1; color: var(--accent); }
+.slot.is-fixed > .slot-card { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.lock--sm { position: static; width: 22px; height: 22px; flex: none; }
+.lock--sm svg { width: 13px; height: 13px; }
+
+/* Beilage unter dem Gericht */
+.slot-side { display: flex; align-items: center; gap: 2px; margin-top: -2px; padding-left: 8px; }
+.slot-side__btn {
+  flex: 1; min-width: 0; text-align: left; border: 0; background: transparent; padding: 3px 4px; border-radius: 7px;
+  font-size: 13px; font-weight: 600; color: var(--text-2); overflow-wrap: anywhere; line-height: 1.3;
+}
+.slot-side__btn:hover { background: var(--surface-3); color: var(--text); }
+.slot-side__plus { color: var(--accent); font-weight: 700; margin-right: 4px; }
+.slot-side:hover .lock--sm, .slot-side.is-fixed .lock--sm { opacity: 1; }
+.slot-side--empty {
+  border: 1.5px dashed var(--warn-line); background: transparent; border-radius: 8px; margin-left: 8px; padding: 5px 8px;
+  font-size: 12.5px; font-weight: 600; color: var(--warn-fg); gap: 5px; justify-content: flex-start;
+}
+.slot-side--empty svg { width: 14px; height: 14px; }
+.slot-side--empty:hover { background: var(--warn-bg); }
+.picker-row__side-name { font-weight: 500; color: var(--text-2); }
+.type-dot { width: auto; min-width: 18px; padding: 0 4px; }
+.type-dot--komponente, .type-dot--haupt { background: var(--accent-soft); color: var(--accent); }
+#recipeFilter { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+#recipeFilter::-webkit-scrollbar { display: none; }
+#recipeFilter button { white-space: nowrap; flex: none; }
 
 .day__note {
   display: flex; align-items: flex-start; gap: 6px; text-align: left;
@@ -731,7 +771,7 @@ body.has-cook { overflow: hidden; }
   .day__note:not(.has-note) span { display: none; }
   .day__note:not(.has-note) { position: absolute; top: 10px; right: 10px; padding: 4px; }
   .day__note.has-note { padding: 6px 8px; }
-  .day:has(.day__note:not(.has-note)) .slot:first-child .slot__label { padding-right: 30px; }
+  .day:has(.day__note:not(.has-note)) .slot:first-child .slot__label, .day:has(.day__note:not(.has-note)) .slot:first-child .slot__head { padding-right: 30px; }
 
   /* Rezepte */
   .filter-row .search { min-width: 0; flex-basis: 100%; max-width: none; }
@@ -769,6 +809,10 @@ body.has-cook { overflow: hidden; }
   .sheet__foot-inner, .sheet__foot-inner .btn-row { flex-wrap: nowrap; gap: 6px; }
   .sheet__foot .btn { padding: 0 12px; }
   .sheet__foot .btn--ghost svg { display: none; }
+  .sheet__foot .btn--ghost.btn--icon-only svg { display: block; } /* z. B. Bearbeiten: nur Icon, kein Text */
+  /* Rückfragen mit langen Knopftexten: Knöpfe untereinander statt nebeneinander */
+  .sheet__foot .confirm__foot { flex-direction: column-reverse; align-items: stretch; }
+  .sheet__foot .confirm__foot .btn { width: 100%; white-space: normal; text-align: center; justify-content: center; }
   .toast { bottom: calc(var(--tabbar-h) + var(--safe-b) + 12px); }
   body.has-cook .toast { bottom: calc(84px + var(--safe-b)); }
   .cook__head { padding: 8px 10px 8px 6px; }
@@ -810,5 +854,5 @@ body.has-cook { overflow: hidden; }
   /* Notiz-Symbol im Plan: kleines Symbol, große Tippfläche */
   .day__note:not(.has-note) { top: 2px; right: 4px; width: 44px; height: 26px; padding: 0; justify-content: center; align-items: center; }
   .day__note:not(.has-note) svg { margin-top: 0; }
-  .day:has(.day__note:not(.has-note)) .slot:first-child .slot__label { padding-right: 40px; }
+  .day:has(.day__note:not(.has-note)) .slot:first-child .slot__label, .day:has(.day__note:not(.has-note)) .slot:first-child .slot__head { padding-right: 40px; }
 }

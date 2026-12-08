@@ -15,9 +15,12 @@
   const NUM_DAYS = 21;
   const DAY_FULL = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
   const DAY_SHORT = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
-  const SLOT_LABEL = { haupt: 'Hauptmahlzeit', neben: 'Nebenmahlzeit' };
-  const SLOT_SHORT = { haupt: 'Haupt', neben: 'Neben' };
-  const TYPE_LABEL = { beide: 'Haupt & Neben', haupt: 'Hauptmahlzeit', neben: 'Nebenmahlzeit' };
+  const SLOT_LABEL = { haupt: 'Hauptmahlzeit', neben: 'Leichte Kost', beilage: 'Beilage' };
+  const SLOT_SHORT = { haupt: 'Haupt', neben: 'Leicht', beilage: 'Beilage' };
+  const TYPES = ['haupt', 'komponente', 'beilage', 'leicht'];
+  const TYPE_LABEL = { haupt: 'Hauptgericht', komponente: 'Braucht Beilage', beilage: 'Beilage', leicht: 'Leichte Kost' };
+  const TYPE_DOT = { haupt: 'H', komponente: 'H+', beilage: 'B', leicht: 'L' };
+  const TYPE_MIGRATE = { beide: 'haupt', neben: 'leicht' }; // Kategorien aus Version 2
   const PLURAL = { Dose: 'Dosen', Zehe: 'Zehen', Scheibe: 'Scheiben', Tasse: 'Tassen', Prise: 'Prisen', Stange: 'Stangen', Zweig: 'Zweige' };
 
   const $ = (sel, el) => (el || document).querySelector(sel);
@@ -30,9 +33,13 @@
   /* =========================================================
      State
      ========================================================= */
-  function emptyDays() { return Array.from({ length: NUM_DAYS }, () => ({ haupt: null, neben: null, note: '' })); }
+  // Tag: haupt (+ beilage, falls das Gericht eine braucht), neben = leichte Kost,
+  // fix = fixierte Plätze (bleiben beim Füllen stehen)
+  function emptyDay(note) { return { haupt: null, beilage: null, neben: null, note: note || '', fix: {} }; }
+  function emptyDays() { return Array.from({ length: NUM_DAYS }, () => emptyDay()); }
+  const cloneDays = days => days.map(d => Object.assign({}, d, { fix: Object.assign({}, d.fix || {}) }));
   function defaultState() {
-    return { version: 2, updatedAt: 0, meals: [], days: emptyDays(), shopping: {}, settings: { persons: 2 } };
+    return { version: 3, updatedAt: 0, meals: [], days: emptyDays(), shopping: {}, settings: { persons: 2 } };
   }
   function normalizeMeal(m) {
     return {
@@ -40,7 +47,7 @@
       name: String(m.name || 'Ohne Namen'),
       carb: String(m.carb || ''),
       protein: String(m.protein || ''),
-      type: ['beide', 'haupt', 'neben'].includes(m.type) ? m.type : 'beide',
+      type: TYPES.includes(m.type) ? m.type : (TYPE_MIGRATE[m.type] || 'haupt'),
       servings: Math.max(1, parseInt(m.servings, 10) || 2),
       time: m.time ? parseInt(m.time, 10) || null : null,
       ingredients: Array.isArray(m.ingredients)
@@ -54,11 +61,19 @@
     const st = defaultState();
     if (!s || typeof s !== 'object') return st;
     st.updatedAt = s.updatedAt || 0;
+    if (Array.isArray(s.meals) && (s.version || 1) < 3) {
+      const both = s.meals.filter(m => m && m.type === 'beide').length;
+      if (both) migrationNote = both;
+    }
     st.meals = Array.isArray(s.meals) ? s.meals.map(normalizeMeal) : [];
     if (Array.isArray(s.days)) {
       for (let i = 0; i < NUM_DAYS; i++) {
         const d = s.days[i] || {};
-        st.days[i] = { haupt: d.haupt || null, neben: d.neben || null, note: d.note || '' };
+        const f = d.fix || {};
+        st.days[i] = {
+          haupt: d.haupt || null, beilage: d.beilage || null, neben: d.neben || null, note: d.note || '',
+          fix: { haupt: !!(f.haupt && d.haupt), beilage: !!(f.beilage && d.beilage), neben: !!(f.neben && d.neben) }
+        };
       }
     }
     st.shopping = s.shopping && typeof s.shopping === 'object' ? s.shopping : {};
@@ -79,8 +94,11 @@
     return defaultState();
   }
 
+  let migrationNote = 0; // Anzahl Rezepte, die vorher „Haupt & Neben“ waren
   let state = loadState();
   let ui = Object.assign({ view: 'plan', week: 0, shopWeek: 0, recipeFilter: 'alle' }, (() => { try { return JSON.parse(localStorage.getItem(UI_KEY)) || {}; } catch (e) { return {}; } })());
+  if (ui.recipeFilter === 'neben') ui.recipeFilter = 'leicht';
+  if (!['alle', ...TYPES].includes(ui.recipeFilter)) ui.recipeFilter = 'alle';
   let undoDays = null;
 
   function persistLocal() { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
@@ -93,7 +111,44 @@
 
   const mealMap = () => new Map(state.meals.map(m => [m.id, m]));
   const getMeal = id => state.meals.find(m => m.id === id) || null;
-  const usageCount = id => state.days.reduce((n, d) => n + (d.haupt === id ? 1 : 0) + (d.neben === id ? 1 : 0), 0);
+  const usageCount = id => state.days.reduce((n, d) => n + (d.haupt === id ? 1 : 0) + (d.beilage === id ? 1 : 0) + (d.neben === id ? 1 : 0), 0);
+  const PLAN_SLOTS = ['haupt', 'beilage', 'neben']; // alles, was an einem Tag gegessen wird
+
+  /* ---------- Plätze setzen / leeren (manuell = fixiert) ---------- */
+  function bestSide(i) {
+    const r = P.rankCandidates(state.days, state.meals, i, 'beilage');
+    return r.length ? r[0].meal.id : null;
+  }
+  // Gericht von Hand eintragen → wird fixiert. Braucht es eine Beilage, wird die aktuelle
+  // behalten oder die am besten passende vorgeschlagen (nicht fixiert, „Füllen“ darf sie ändern).
+  function setSlot(i, slot, mealId, opt) {
+    opt = opt || {};
+    const d = state.days[i];
+    d.fix = d.fix || {};
+    if (slot === 'beilage') { d.beilage = mealId; d.fix.beilage = !!mealId; if (mealId) d.fix.haupt = true; return; }
+    d[slot] = mealId;
+    d.fix[slot] = opt.fix !== false && !!mealId;
+    if (slot !== 'haupt') return;
+    const m = getMeal(mealId);
+    if (!m || !P.needsSide(m)) { d.beilage = null; d.fix.beilage = false; return; }
+    if (opt.beilage !== undefined) { d.beilage = opt.beilage; d.fix.beilage = !!(opt.beilage && opt.fixBeilage); }
+    if (!d.beilage || !getMeal(d.beilage)) { d.beilage = bestSide(i); d.fix.beilage = false; }
+  }
+  function clearSlot(i, slot) {
+    const d = state.days[i];
+    d.fix = d.fix || {};
+    if (slot === 'beilage' || slot === 'haupt') { d.beilage = null; d.fix.beilage = false; }
+    if (slot !== 'beilage') { d[slot] = null; d.fix[slot] = false; }
+  }
+  // Gericht passt nicht mehr (Kategorie geändert / gelöscht) → aus dem Plan nehmen
+  function purgeMeal(meal, removed) {
+    state.days.forEach((d, i) => {
+      if (d.haupt === meal.id && (removed || !P.isCompatible(meal, 'haupt'))) clearSlot(i, 'haupt');
+      if (d.neben === meal.id && (removed || !P.isCompatible(meal, 'neben'))) clearSlot(i, 'neben');
+      if (d.beilage === meal.id && (removed || meal.type !== 'beilage')) clearSlot(i, 'beilage');
+      if (d.haupt === meal.id && !P.needsSide(meal) && d.beilage) clearSlot(i, 'beilage');
+    });
+  }
 
   // Nährwerte mit kleinem Cache
   const nutriCache = new Map();
@@ -174,7 +229,7 @@
     for (let i = start; i < start + 7; i++) {
       if (hl[i].severity !== 'none') issues++;
       let dk = 0, dp = 0, any = false;
-      ['haupt', 'neben'].forEach(s => {
+      PLAN_SLOTS.forEach(s => {
         const m = state.days[i][s] ? map.get(state.days[i][s]) : null;
         if (m) { const n = nutrition(m); if (n.hasData) { dk += n.perServing.kcal; dp += n.perServing.p; any = true; } }
       });
@@ -185,7 +240,7 @@
     if (filled === 0) sum = `<span class="pill pill--muted">Noch leer</span>`;
     else if (issues === 0) sum = `<span class="pill pill--ok">${icon('i-check')}Keine Wiederholungen</span>`;
     else sum = `<span class="pill pill--warn">${icon('i-warn')}${issues} ${issues === 1 ? 'Tag' : 'Tage'} markiert</span>`;
-    if (daysWithFood) sum += `<span class="pill pill--muted" title="Durchschnitt der geplanten Tage, je 1 Portion Haupt- + Nebenmahlzeit">Ø ${fmtNum(kcal / daysWithFood)} kcal · ${fmtNum(prot / daysWithFood)} g Protein</span>`;
+    if (daysWithFood) sum += `<span class="pill pill--muted" title="Durchschnitt der geplanten Tage, je 1 Portion Hauptmahlzeit (inkl. Beilage) + leichte Kost">Ø ${fmtNum(kcal / daysWithFood)} kcal · ${fmtNum(prot / daysWithFood)} g Protein</span>`;
     $('#weekSummary').innerHTML = sum;
 
     // Tage
@@ -216,15 +271,31 @@
     </article>`;
   }
 
+  function lockBtn(i, slot, on, small) {
+    const t = on ? 'Fixiert – bleibt beim Füllen stehen. Tippen zum Lösen.' : 'Fixieren – beim Füllen nicht ändern';
+    return `<button class="lock${on ? ' is-on' : ''}${small ? ' lock--sm' : ''}" data-lock="${i}" data-slot="${slot}" aria-pressed="${!!on}" aria-label="${esc(t)}" title="${esc(t)}">${icon(on ? 'i-lock' : 'i-unlock')}</button>`;
+  }
+
   function slotHtml(i, slot, map) {
-    const id = state.days[i][slot];
+    const day = state.days[i];
+    const fix = day.fix || {};
+    const id = day[slot];
     const m = id ? map.get(id) : null;
     if (m) {
-      return `<div class="slot slot--filled" data-day="${i}" data-slot="${slot}">
-        <span class="slot__label">${SLOT_SHORT[slot]}</span>
+      const v = P.slotView(day, slot, map);
+      let side = '';
+      if (slot === 'haupt' && P.needsSide(m)) {
+        const s = day.beilage ? map.get(day.beilage) : null;
+        side = s
+          ? `<div class="slot-side${fix.beilage ? ' is-fixed' : ''}"><button class="slot-side__btn" data-open="${s.id}" data-day="${i}" data-slot="beilage"><span class="slot-side__plus">+</span>${esc(s.name)}</button>${lockBtn(i, 'beilage', fix.beilage, true)}</div>`
+          : `<button class="slot-side slot-side--empty" data-pick="${i}" data-slot="beilage">${icon('i-plus')}<span>Beilage wählen</span></button>`;
+      }
+      return `<div class="slot slot--filled${fix[slot] ? ' is-fixed' : ''}" data-day="${i}" data-slot="${slot}">
+        <div class="slot__head"><span class="slot__label">${SLOT_SHORT[slot]}${fix[slot] ? ' · fixiert' : ''}</span>${lockBtn(i, slot, fix[slot])}</div>
         <div class="slot-card" role="button" tabindex="0" draggable="true" data-open="${m.id}" data-day="${i}" data-slot="${slot}">
-          <span class="slot-card__name">${esc(m.name)}</span>${tagsHtml(m)}
+          <span class="slot-card__name">${esc(m.name)}</span>${tagsHtml(v)}
         </div>
+        ${side}
       </div>`;
     }
     return `<div class="slot slot--empty" data-day="${i}" data-slot="${slot}">
@@ -235,6 +306,8 @@
 
   // Klicks im Wochenraster
   $('#weekGrid').addEventListener('click', e => {
+    const lock = e.target.closest('[data-lock]');
+    if (lock) return toggleFix(+lock.dataset.lock, lock.dataset.slot);
     const pick = e.target.closest('[data-pick]');
     if (pick) return openPicker(+pick.dataset.pick, pick.dataset.slot);
     const open = e.target.closest('[data-open]');
@@ -248,6 +321,16 @@
   $('#weekGrid').addEventListener('keydown', e => {
     if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.slot-card')) { e.preventDefault(); e.target.click(); }
   });
+
+  function toggleFix(i, slot) {
+    const d = state.days[i];
+    d.fix = d.fix || {};
+    const on = !d.fix[slot];
+    d.fix[slot] = on;
+    if (slot === 'beilage' && on) d.fix.haupt = true;     // fixierte Beilage nur mit fixiertem Gericht
+    if (slot === 'haupt' && !on) d.fix.beilage = false;
+    save(); renderPlan();
+  }
 
   function editNote(i, btn) {
     const ta = document.createElement('textarea');
@@ -283,7 +366,7 @@
   $('#weekGrid').addEventListener('dragover', e => {
     const slot = e.target.closest('.slot');
     if (!slot || !drag) return;
-    if (!P.isCompatible(getMeal(drag.id), slot.dataset.slot)) return;
+    if (!canDrop(getMeal(drag.id), +slot.dataset.day, slot.dataset.slot)) return;
     e.preventDefault();
     $$('.slot.is-over').forEach(el => el !== slot && el.classList.remove('is-over'));
     slot.classList.add('is-over');
@@ -292,19 +375,31 @@
     const slot = e.target.closest('.slot');
     if (slot && !slot.contains(e.relatedTarget)) slot.classList.remove('is-over');
   });
+  // Darf das Gericht hier abgelegt werden? Beilagen nur auf ein Gericht, das eine braucht.
+  function canDrop(meal, i, s) {
+    if (!meal) return false;
+    if (P.isCompatible(meal, s)) return true;
+    return meal.type === 'beilage' && s === 'haupt' && P.needsSide(getMeal(state.days[i].haupt));
+  }
   $('#weekGrid').addEventListener('drop', e => {
     const slot = e.target.closest('.slot');
     if (!slot || !drag) return;
     e.preventDefault();
     const i = +slot.dataset.day, s = slot.dataset.slot;
-    if (!P.isCompatible(getMeal(drag.id), s)) return;
-    if (drag.fromDay !== null) {
+    const meal = getMeal(drag.id);
+    if (!canDrop(meal, i, s)) return;
+    if (meal.type === 'beilage') setSlot(i, 'beilage', meal.id);
+    else if (drag.fromDay !== null) {
       if (drag.fromDay === i && drag.fromSlot === s) return;
+      const src = state.days[drag.fromDay], dst = state.days[i];
+      const mv = { id: src[drag.fromSlot], beilage: drag.fromSlot === 'haupt' ? src.beilage : null, fb: !!(src.fix || {}).beilage };
+      const tg = { id: dst[s], beilage: s === 'haupt' ? dst.beilage : null, fix: !!(dst.fix || {})[s], fb: !!(dst.fix || {}).beilage };
+      clearSlot(drag.fromDay, drag.fromSlot);
+      clearSlot(i, s);
       // Tauschen statt überschreiben, wenn das Ziel belegt ist und das Ziel-Gericht in den Quell-Slot passt
-      const target = state.days[i][s];
-      state.days[drag.fromDay][drag.fromSlot] = target && P.isCompatible(getMeal(target), drag.fromSlot) ? target : null;
-    }
-    state.days[i][s] = drag.id;
+      if (tg.id && P.isCompatible(getMeal(tg.id), drag.fromSlot)) setSlot(drag.fromDay, drag.fromSlot, tg.id, { fix: tg.fix, beilage: tg.beilage, fixBeilage: tg.fb });
+      setSlot(i, s, mv.id, { beilage: mv.beilage, fixBeilage: mv.fb });
+    } else setSlot(i, s, drag.id);
     drag = null; save(); renderPlan(); renderRecipes();
   });
   $('#drawer').addEventListener('dragover', e => {
@@ -315,7 +410,7 @@
   $('#drawer').addEventListener('drop', e => {
     if (!drag || drag.fromDay === null) return;
     e.preventDefault();
-    state.days[drag.fromDay][drag.fromSlot] = null;
+    clearSlot(drag.fromDay, drag.fromSlot);
     drag = null; save(); renderPlan(); renderRecipes();
   });
 
@@ -332,7 +427,7 @@
     el.innerHTML = list.length ? list.map(m => `
       <div class="drawer-item" draggable="true" data-id="${m.id}" title="${esc(TYPE_LABEL[m.type])}">
         <span class="drawer-item__name">${esc(m.name)}</span>
-        <span class="drawer-item__meta">${tagsHtml(m)}${m.type !== 'beide' ? `<span class="type-dot" title="${esc(TYPE_LABEL[m.type])}">${m.type === 'haupt' ? 'H' : 'N'}</span>` : ''}</span>
+        <span class="drawer-item__meta">${tagsHtml(m)}<span class="type-dot type-dot--${m.type}" title="${esc(TYPE_LABEL[m.type])}">${TYPE_DOT[m.type]}</span></span>
       </div>`).join('') : `<div class="empty-mini">Keine Treffer.</div>`;
   }
   $('#drawerSearch').addEventListener('input', renderDrawer);
@@ -340,8 +435,8 @@
 
   $('#btnClearWeek').addEventListener('click', async () => {
     if (!await confirmDialog({ title: `Woche ${ui.week + 1} leeren?`, text: 'Alle Gerichte und Notizen dieser Woche werden entfernt. Die Rezepte bleiben erhalten.', ok: 'Leeren', danger: true })) return;
-    undoDays = state.days.map(d => Object.assign({}, d));
-    for (let i = ui.week * 7; i < ui.week * 7 + 7; i++) state.days[i] = { haupt: null, neben: null, note: '' };
+    undoDays = cloneDays(state.days);
+    for (let i = ui.week * 7; i < ui.week * 7 + 7; i++) state.days[i] = emptyDay();
     save(); renderPlan(); renderRecipes();
     toast('Woche geleert', { label: 'Rückgängig', fn: undo });
   });
@@ -354,49 +449,62 @@
   }
 
   /* ---------- Gericht für einen Slot auswählen ---------- */
-  function slotReasons(i, slot, meal) {
+  // Hinweise für die Auswahl. view = wirksame Quellen (bei Komponente inkl. Beilage)
+  function slotReasons(i, slot, meal, view) {
     const out = [];
-    if (slot === 'haupt') {
+    const map = mealMap();
+    if (slot === 'haupt' || slot === 'beilage') {
       [[i - 1, 'Vortag'], [i + 1, 'Folgetag']].forEach(([j, lbl]) => {
         if (j < 0 || j >= NUM_DAYS) return;
-        const o = getMeal(state.days[j].haupt);
-        if (!o || o.id === meal.id) { if (o) out.push({ t: `gleiches Gericht am ${lbl}`, bad: true }); return; }
-        if (o.carb && N.sourceKey(o.carb) === N.sourceKey(meal.carb)) out.push({ t: `${meal.carb} wie am ${lbl}`, bad: true });
-        if (o.protein && N.sourceKey(o.protein) === N.sourceKey(meal.protein)) out.push({ t: `${meal.protein} wie am ${lbl}`, bad: true });
+        const o = P.slotView(state.days[j], 'haupt', map);
+        if (!o) return;
+        if (slot === 'haupt' && o.id === meal.id) { out.push({ t: `gleiches Gericht am ${lbl}`, bad: true }); return; }
+        if (slot === 'beilage' && o.sideId === meal.id) { out.push({ t: `gleiche Beilage am ${lbl}`, bad: true }); return; }
+        if (view.carb && N.sourceKey(o.carb) === N.sourceKey(view.carb)) out.push({ t: `${view.carb} wie am ${lbl}`, bad: true });
+        if (slot === 'haupt' && view.protein && N.sourceKey(o.protein) === N.sourceKey(view.protein)) out.push({ t: `${view.protein} wie am ${lbl}`, bad: true });
       });
     }
-    const other = slot === 'haupt' ? 'neben' : 'haupt';
-    if (state.days[i][other] === meal.id) out.push({ t: 'schon als ' + SLOT_SHORT[other] + ' am selben Tag', bad: true });
+    if (slot !== 'beilage') {
+      const other = slot === 'haupt' ? 'neben' : 'haupt';
+      if (state.days[i][other] === meal.id) out.push({ t: 'schon als ' + SLOT_SHORT[other] + ' am selben Tag', bad: true });
+    }
     const uses = usageCount(meal.id) - (state.days[i][slot] === meal.id ? 1 : 0);
     if (uses) out.push({ t: `${uses}× im Plan`, bad: false });
     return out;
   }
 
   function openPicker(i, slot) {
-    const current = state.days[i][slot];
+    const day = state.days[i];
+    const current = day[slot];
+    const main = slot === 'beilage' ? getMeal(day.haupt) : null;
     const ranked = P.rankCandidates(state.days, state.meals, i, slot);
+    const hint = slot === 'haupt' ? 'Hauptgerichte und Gerichte mit Beilage, sortiert nach Abwechslung.'
+      : slot === 'beilage' ? `Beilagen zu „${main ? main.name : ''}“, sortiert nach Abwechslung.`
+      : 'Leichte Kost, sortiert nach Abwechslung.';
     const body = document.createElement('div');
     body.innerHTML = `
       <label class="search"><svg><use href="#i-search"/></svg><input type="search" placeholder="Rezept suchen …" class="picker-search"></label>
-      <p class="picker-hint">Sortiert nach Abwechslung – oben steht, was am besten passt.</p>
+      <p class="picker-hint">${esc(hint)} Was du hier auswählst, wird fixiert.</p>
       <div class="picker-list"></div>`;
     const listEl = $('.picker-list', body);
+    const typeName = { haupt: 'Hauptgerichte oder Gerichte mit Beilage', neben: 'Rezepte mit der Kategorie „Leichte Kost“', beilage: 'Beilagen' }[slot];
     function draw() {
       const q = $('.picker-search', body).value.trim().toLowerCase();
       const rows = ranked.filter(r => !q || [r.meal.name, r.meal.carb, r.meal.protein].join(' ').toLowerCase().includes(q));
       if (!state.meals.length) { listEl.innerHTML = `<div class="empty-mini">Noch keine Rezepte vorhanden.</div>`; return; }
-      if (!rows.length) { listEl.innerHTML = `<div class="empty-mini">Keine passenden Rezepte${q ? '' : ' für diesen Slot'}.</div>`; return; }
+      if (!rows.length) { listEl.innerHTML = `<div class="empty-mini">${q ? 'Keine Treffer.' : `Noch keine ${typeName}.`}</div>`; return; }
       listEl.innerHTML = rows.map((r, idx) => {
-        const reasons = slotReasons(i, slot, r.meal);
+        const view = slot === 'beilage' && main ? P.combo(main, r.meal) : P.combo(r.meal, r.side);
+        const reasons = slotReasons(i, slot, r.meal, view);
         const bad = reasons.filter(x => x.bad);
         let badge = '';
         if (r.meal.id === current) badge = `<span class="badge badge--accent">aktuell</span>`;
         else if (!bad.length && idx < 3) badge = `<span class="badge badge--ok">passt gut</span>`;
         const n = nutrition(r.meal);
-        return `<button class="picker-row${r.meal.id === current ? ' is-current' : ''}" data-id="${r.meal.id}">
+        return `<button class="picker-row${r.meal.id === current ? ' is-current' : ''}" data-id="${r.meal.id}" data-side="${r.side ? r.side.id : ''}">
           <span class="picker-row__main">
-            <span class="picker-row__name">${esc(r.meal.name)}</span>
-            ${tagsHtml(r.meal)}
+            <span class="picker-row__name">${esc(r.meal.name)}${r.side ? `<span class="picker-row__side-name"> + ${esc(r.side.name)}</span>` : ''}</span>
+            ${tagsHtml(view)}
             ${reasons.length ? `<span class="picker-row__why">${reasons.map(x => `<span class="${x.bad ? 'why--bad' : ''}">${esc(x.t)}</span>`).join(' · ')}</span>` : ''}
           </span>
           <span class="picker-row__side">${badge}${n.hasData ? `<span class="muted-sm">${fmtNum(n.perServing.kcal)} kcal</span>` : ''}</span>
@@ -409,47 +517,54 @@
     foot.className = 'sheet__foot-inner';
     foot.innerHTML = `${current ? `<button class="btn btn--ghost btn--danger" data-act="remove">${icon('i-trash')}Entfernen</button>` : '<span></span>'}
       <button class="btn btn--ghost" data-act="new">${icon('i-plus')}Neues Rezept</button>`;
-    const sh = openSheet({ title: SLOT_LABEL[slot], subtitle: `${DAY_FULL[i % 7]}, Woche ${Math.floor(i / 7) + 1}`, body, foot, size: 'md' });
+    const sub = `${DAY_FULL[i % 7]}, Woche ${Math.floor(i / 7) + 1}${main ? ' · zu ' + main.name : ''}`;
+    const sh = openSheet({ title: SLOT_LABEL[slot], subtitle: sub, body, foot, size: 'md' });
     listEl.addEventListener('click', e => {
       const row = e.target.closest('[data-id]');
       if (!row) return;
-      state.days[i][slot] = row.dataset.id;
+      setSlot(i, slot, row.dataset.id, { beilage: row.dataset.side || undefined });
       save(); sh.close(); renderPlan(); renderRecipes();
     });
     foot.addEventListener('click', e => {
       const b = e.target.closest('[data-act]');
       if (!b) return;
-      if (b.dataset.act === 'remove') { state.days[i][slot] = null; save(); sh.close(); renderPlan(); renderRecipes(); }
+      if (b.dataset.act === 'remove') { clearSlot(i, slot); save(); sh.close(); renderPlan(); renderRecipes(); }
       if (b.dataset.act === 'new') { sh.close(); openEditor(null, { assignTo: { day: i, slot } }); }
     });
     setTimeout(() => { if (window.matchMedia('(min-width: 821px)').matches) $('.picker-search', body).focus(); }, 50);
   }
 
   /* ---------- Automatisch füllen ---------- */
+  // Fixierte Gerichte (Schloss) bleiben stehen, alles andere im Zeitraum wird passend dazu neu geplant.
   function openFill() {
-    const opt = { scope: 'week', mode: 'empty', haupt: true, neben: true };
+    const opt = { scope: ui.fillScope === 'all' ? 'all' : 'week', haupt: true, neben: true };
     const body = document.createElement('div');
     body.className = 'fill';
-    const hauptN = state.meals.filter(m => P.isCompatible(m, 'haupt')).length;
-    const nebenN = state.meals.filter(m => P.isCompatible(m, 'neben')).length;
+    const count = t => state.meals.filter(m => m.type === t).length;
+    const hauptN = count('haupt') + count('komponente');
+    const nebenN = count('leicht');
+    const kompN = count('komponente'), sideN = count('beilage');
+    const range = () => opt.scope === 'week' ? [...Array(7).keys()].map(d => ui.week * 7 + d) : [...Array(NUM_DAYS).keys()];
     function draw() {
+      const fixed = range().reduce((n, i) => n + ['haupt', 'neben'].filter(s => opt[s] && state.days[i][s] && (state.days[i].fix || {})[s]).length, 0);
       body.innerHTML = `
-        <p class="fill__intro">Verteilt deine Rezepte so, dass dieselbe Kohlenhydrat- oder Proteinquelle möglichst nicht an aufeinanderfolgenden Tagen auftaucht und Gerichte sich so selten wie möglich wiederholen.</p>
+        <p class="fill__intro">Hauptmahlzeit und leichte Kost bekommen jeden Tag ihren festen Platz. Gerichte, die eine Beilage brauchen, werden automatisch mit einer kombiniert. Dabei achtet der Planer darauf, dass sich Protein- und Kohlenhydratquellen an aufeinanderfolgenden Tagen möglichst nicht wiederholen.</p>
+        <div class="callout">${icon('i-lock')}<span>${fixed ? `<strong>${fixed} fixierte${fixed === 1 ? 's Gericht bleibt' : ' Gerichte bleiben'}</strong> stehen, der Rest wird passend dazu neu geplant.` : 'Nichts fixiert – alles im Zeitraum wird neu geplant. Tipp: Gerichte, die du selbst einträgst, werden automatisch fixiert.'}</span></div>
         <div class="fill__group"><span class="fill__label">Zeitraum</span>
           <div class="seg seg--full" data-k="scope"><button data-v="week" class="${opt.scope === 'week' ? 'is-active' : ''}">Woche ${ui.week + 1}</button><button data-v="all" class="${opt.scope === 'all' ? 'is-active' : ''}">Alle 3 Wochen</button></div></div>
-        <div class="fill__group"><span class="fill__label">Bestehende Einträge</span>
-          <div class="seg seg--full" data-k="mode"><button data-v="empty" class="${opt.mode === 'empty' ? 'is-active' : ''}">Behalten, nur Lücken füllen</button><button data-v="all" class="${opt.mode === 'all' ? 'is-active' : ''}">Alles neu planen</button></div></div>
         <div class="fill__group"><span class="fill__label">Mahlzeiten</span>
           <div class="checks">
-            <label class="check"><input type="checkbox" data-c="haupt" ${opt.haupt ? 'checked' : ''}><span>Hauptmahlzeit <em>(${hauptN} Rezepte)</em></span></label>
-            <label class="check"><input type="checkbox" data-c="neben" ${opt.neben ? 'checked' : ''}><span>Nebenmahlzeit <em>(${nebenN} Rezepte)</em></span></label>
+            <label class="check"><input type="checkbox" data-c="haupt" ${opt.haupt ? 'checked' : ''}><span>Hauptmahlzeit <em>(${hauptN} Rezepte · ${sideN} Beilagen)</em></span></label>
+            <label class="check"><input type="checkbox" data-c="neben" ${opt.neben ? 'checked' : ''}><span>Leichte Kost <em>(${nebenN} Rezepte)</em></span></label>
           </div></div>
-        ${hauptN < 4 && opt.haupt ? `<div class="callout callout--warn">${icon('i-warn')}<span>Mit ${hauptN} Rezept${hauptN === 1 ? '' : 'en'} für die Hauptmahlzeit lassen sich Wiederholungen kaum vermeiden. Mehr Rezepte = mehr Abwechslung.</span></div>` : ''}`;
+        ${hauptN < 4 && opt.haupt ? `<div class="callout callout--warn">${icon('i-warn')}<span>Mit ${hauptN} Rezept${hauptN === 1 ? '' : 'en'} für die Hauptmahlzeit lassen sich Wiederholungen kaum vermeiden. Mehr Rezepte = mehr Abwechslung.</span></div>` : ''}
+        ${kompN && !sideN && opt.haupt ? `<div class="callout callout--warn">${icon('i-warn')}<span>Du hast ${kompN} Gericht${kompN === 1 ? '' : 'e'}, das eine Beilage braucht, aber noch keine Rezepte mit der Kategorie „Beilage“.</span></div>` : ''}
+        ${!nebenN && opt.neben ? `<div class="callout callout--warn">${icon('i-warn')}<span>Noch keine Rezepte mit der Kategorie „Leichte Kost“.</span></div>` : ''}`;
     }
     draw();
     body.addEventListener('click', e => {
       const b = e.target.closest('[data-v]');
-      if (b) { opt[b.parentElement.dataset.k] = b.dataset.v; draw(); }
+      if (b) { opt[b.parentElement.dataset.k] = b.dataset.v; ui.fillScope = opt.scope; saveUi(); draw(); }
     });
     body.addEventListener('change', e => { const c = e.target.closest('[data-c]'); if (c) { opt[c.dataset.c] = c.checked; draw(); } });
     const foot = document.createElement('div');
@@ -464,9 +579,9 @@
       if (!slots.length) { toast('Keine passenden Rezepte vorhanden.'); return; }
       b.disabled = true; b.innerHTML = 'Plane …';
       setTimeout(() => {
-        const indices = opt.scope === 'week' ? [...Array(7).keys()].map(d => ui.week * 7 + d) : [...Array(NUM_DAYS).keys()];
-        undoDays = state.days.map(d => Object.assign({}, d));
-        const res = P.autofill(state.days, state.meals, { indices, slots, overwrite: opt.mode === 'all' });
+        const indices = range();
+        undoDays = cloneDays(state.days);
+        const res = P.autofill(state.days, state.meals, { indices, slots });
         state.days = res.days.map((d, idx) => Object.assign({}, d, { note: state.days[idx].note }));
         save(); sh.close(); renderPlan(); renderRecipes(); renderShop();
         const hl = P.computeHighlights(state.days, state.meals);
@@ -502,7 +617,7 @@
       return;
     }
     const list = state.meals
-      .filter(m => ui.recipeFilter === 'alle' || P.isCompatible(m, ui.recipeFilter))
+      .filter(m => ui.recipeFilter === 'alle' || m.type === ui.recipeFilter)
       .filter(m => !q || [m.name, m.carb, m.protein, m.ingredients.map(x => x.name).join(' ')].join(' ').toLowerCase().includes(q))
       .sort((a, b) => a.name.localeCompare(b.name, 'de'));
     if (!list.length) { grid.innerHTML = `<div class="empty-mini">Keine Rezepte gefunden.</div>`; return; }
@@ -561,6 +676,7 @@
     const m = getMeal(id);
     if (!m) return;
     let portions = m.servings;
+    const sideInPlan = ctx && ctx.slot === 'haupt' && P.needsSide(m) ? getMeal(state.days[ctx.day].beilage) : null;
     const body = document.createElement('div');
     body.className = 'recipe';
     const n = nutrition(m);
@@ -585,6 +701,7 @@
         <span class="type-pill type-pill--${m.type}">${TYPE_LABEL[m.type]}</span>
         ${m.time ? `<span class="muted-sm">${icon('i-clock')}${m.time} min</span>` : ''}
         ${usageCount(m.id) ? `<span class="muted-sm">${usageCount(m.id)}× im Plan</span>` : ''}
+        ${sideInPlan ? `<button type="button" class="link" data-act-r="side">+ Beilage: ${esc(sideInPlan.name)}</button>` : ''}
       </div>
       <div class="recipe__cols">
         <section class="recipe__ing">
@@ -607,6 +724,7 @@
       if (ref) return toast(ref.dataset.tip);
       const r = e.target.closest('[data-act-r]');
       if (r && r.dataset.actR === 'cook') return startCook(m, portions);
+      if (r && r.dataset.actR === 'side') { sh.close(); return openRecipe(sideInPlan.id, { day: ctx.day, slot: 'beilage' }); }
       if (r && r.dataset.actR === 'md') {
         const md = R.toMarkdown(m);
         try { await navigator.clipboard.writeText(md); toast('Rezept als Markdown kopiert'); }
@@ -635,7 +753,7 @@
       if (a === 'edit') { sh.close(); openEditor(m.id, { reopen: ctx || true }); }
       if (a === 'cook') startCook(m, portions);
       if (a === 'swap') { sh.close(); openPicker(ctx.day, ctx.slot); }
-      if (a === 'remove') { state.days[ctx.day][ctx.slot] = null; save(); sh.close(); renderPlan(); renderRecipes(); toast('Aus dem Plan entfernt'); }
+      if (a === 'remove') { clearSlot(ctx.day, ctx.slot); save(); sh.close(); renderPlan(); renderRecipes(); toast('Aus dem Plan entfernt'); }
     });
   }
 
@@ -863,6 +981,8 @@
     opts = opts || {};
     const m = id ? getMeal(id) : (opts.draft ? normalizeMeal(Object.assign({}, opts.draft, { id: 'draft' })) : null);
     const isNew = !id;
+    const slotType = { haupt: 'haupt', neben: 'leicht', beilage: 'beilage' };
+    const curType = m ? m.type : (opts.assignTo && slotType[opts.assignTo.slot]) || 'haupt';
     const carbs = [...new Set(state.meals.map(x => x.carb).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'de'));
     const prots = [...new Set(state.meals.map(x => x.protein).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'de'));
     const body = document.createElement('form');
@@ -877,12 +997,10 @@
       <datalist id="dlCarb">${carbs.map(c => `<option value="${esc(c)}">`).join('')}</datalist>
       <datalist id="dlProt">${prots.map(c => `<option value="${esc(c)}">`).join('')}</datalist>
       <div class="field-row field-row--3">
-        <label class="field"><span>Geeignet als</span>
+        <label class="field"><span>Kategorie</span>
           <select name="type">
-            <option value="beide" ${!m || m.type === 'beide' ? 'selected' : ''}>Haupt &amp; Neben</option>
-            <option value="haupt" ${m && m.type === 'haupt' ? 'selected' : ''}>Nur Hauptmahlzeit</option>
-            <option value="neben" ${m && m.type === 'neben' ? 'selected' : ''}>Nur Nebenmahlzeit</option>
-          </select></label>
+            ${TYPES.map(t => `<option value="${t}" ${curType === t ? 'selected' : ''}>${TYPE_LABEL[t]}</option>`).join('')}
+          </select><span class="src-hint type-hint"></span></label>
         <label class="field"><span>Portionen</span><input name="servings" type="number" min="1" max="20" inputmode="numeric" value="${m ? m.servings : 2}"></label>
         <label class="field"><span>Zeit (Min.)</span><input name="time" type="number" min="0" max="999" inputmode="numeric" placeholder="–" value="${m && m.time ? m.time : ''}"></label>
       </div>
@@ -939,6 +1057,15 @@
         ? `<span class="live-nutri__k">≈ ${fmtNum(n.perServing.kcal)} kcal</span><span>${fmtNum(n.perServing.p)} g P</span><span>${fmtNum(n.perServing.c)} g KH</span><span>${fmtNum(n.perServing.f)} g F</span><span class="muted-sm">pro Portion · ${n.counted}/${n.considered} erkannt</span>${n.unmatched.length ? `<span class="live-nutri__miss">Nicht erkannt: ${esc(n.unmatched.join(', '))}</span>` : ''}`
         : `<span class="muted-sm">Noch keine Nährwerte erkennbar – Mengen angeben, z. B. „150 g Reis“.</span>${n.unmatched.length ? `<span class="live-nutri__miss">Nicht erkannt: ${esc(n.unmatched.join(', '))}</span>` : ''}`;
     }
+    const TYPE_HINT = {
+      haupt: 'Vollständige Mahlzeit',
+      komponente: 'Wird im Plan mit einer Beilage kombiniert',
+      beilage: 'Wird zu Gerichten kombiniert, die eine Beilage brauchen',
+      leicht: 'Für den Platz „Leicht“'
+    };
+    function updType() { $('.type-hint', body).textContent = TYPE_HINT[F.type.value] || ''; }
+    F.type.addEventListener('change', updType);
+    updType();
     F.ingredients.addEventListener('input', updLive);
     F.servings.addEventListener('input', updLive);
     updLive();
@@ -952,9 +1079,11 @@
 
     function doSave() {
       const f = body.elements;
-      const req = ['name', 'carb', 'protein'];
+      // Pflichtfelder je Kategorie: Beilage liefert die Kohlenhydrate, ein Gericht mit Beilage das Protein
+      const REQ = { haupt: ['name', 'carb', 'protein'], komponente: ['name', 'protein'], beilage: ['name', 'carb'], leicht: ['name'] };
+      const req = REQ[f.type.value] || ['name'];
       let bad = null;
-      req.forEach(k => { const el = f[k]; el.classList.toggle('is-invalid', !el.value.trim()); if (!el.value.trim() && !bad) bad = el; });
+      ['name', 'carb', 'protein'].forEach(k => { const el = f[k]; const miss = req.includes(k) && !el.value.trim(); el.classList.toggle('is-invalid', miss); if (miss && !bad) bad = el; });
       if (bad) { bad.focus(); toast(bad.name === 'name' ? 'Bitte einen Namen eingeben.' : 'Quelle nicht erkannt – bitte von Hand eintragen oder Zutaten mit Mengen ergänzen.'); return; }
       const meal = normalizeMeal({
         id: !isNew ? m.id : uid(),
@@ -966,12 +1095,10 @@
       });
       if (!isNew) {
         state.meals[state.meals.findIndex(x => x.id === m.id)] = meal;
-        state.days.forEach(d => { // passt das Gericht nicht mehr in einen Slot? dann entfernen
-          if (d.haupt === meal.id && !P.isCompatible(meal, 'haupt')) d.haupt = null;
-          if (d.neben === meal.id && !P.isCompatible(meal, 'neben')) d.neben = null;
-        });
+        purgeMeal(meal, false); // passt das Gericht nicht mehr in einen Platz? dann entfernen
       } else state.meals.push(meal);
-      if (opts.assignTo && P.isCompatible(meal, opts.assignTo.slot)) state.days[opts.assignTo.day][opts.assignTo.slot] = meal.id;
+      const at = opts.assignTo;
+      if (at && (at.slot === 'beilage' ? meal.type === 'beilage' : P.isCompatible(meal, at.slot))) setSlot(at.day, at.slot, meal.id);
       save(); sh.close(true); renderAll();
       if (opts.reopen) openRecipe(meal.id, opts.reopen === true ? null : opts.reopen);
       else toast(!isNew ? 'Rezept gespeichert' : 'Rezept angelegt', isNew ? { label: 'Öffnen', fn: () => openRecipe(meal.id) } : null);
@@ -985,7 +1112,7 @@
         const uses = usageCount(m.id);
         if (!await confirmDialog({ title: 'Rezept löschen?', text: `„${m.name}“ wird gelöscht${uses ? ` und an ${uses} Stelle${uses === 1 ? '' : 'n'} aus dem Plan entfernt` : ''}.`, ok: 'Löschen', danger: true })) return;
         state.meals = state.meals.filter(x => x.id !== m.id);
-        state.days.forEach(d => { if (d.haupt === m.id) d.haupt = null; if (d.neben === m.id) d.neben = null; });
+        purgeMeal(m, true);
         save(); sh.close(true); renderAll(); toast('Rezept gelöscht');
       }
     });
@@ -1000,7 +1127,7 @@
     const items = new Map();
     const missing = new Set();
     for (let i = w * 7; i < w * 7 + 7; i++) {
-      ['haupt', 'neben'].forEach(s => {
+      PLAN_SLOTS.forEach(s => {
         const m = getMeal(state.days[i][s]);
         if (!m) return;
         if (!m.ingredients.length) { missing.add(m.name); return; }
@@ -1172,7 +1299,7 @@
   });
   $('#btnClearPlan').addEventListener('click', async () => {
     if (!await confirmDialog({ title: 'Ganzen Plan leeren?', text: 'Alle 3 Wochen inkl. Notizen werden geleert. Rezepte bleiben erhalten.', ok: 'Plan leeren', danger: true })) return;
-    undoDays = state.days.map(d => Object.assign({}, d));
+    undoDays = cloneDays(state.days);
     state.days = emptyDays(); save(); renderAll();
     toast('Plan geleert', { label: 'Rückgängig', fn: undo });
   });
@@ -1252,7 +1379,7 @@
       body.className = 'confirm__text';
       body.textContent = text || '';
       const foot = document.createElement('div');
-      foot.className = 'sheet__foot-inner sheet__foot-inner--end';
+      foot.className = 'sheet__foot-inner sheet__foot-inner--end confirm__foot';
       foot.innerHTML = `<button class="btn btn--ghost" data-r="0">${esc(cancel || 'Abbrechen')}</button><button class="btn ${danger ? 'btn--danger-solid' : 'btn--primary'}" data-r="1">${esc(ok || 'OK')}</button>`;
       let done = false;
       const sh = openSheet({ title, body, foot, size: 'xs' });
@@ -1300,6 +1427,7 @@
       state = normalizeState(data);
       persistLocal();
       if (!layers.length) renderAll(); else { renderPlan(); renderRecipes(); renderShop(); }
+      showMigrationNote();
     },
     askConflict: ({ localTime, remoteTime }) => new Promise(resolve => {
       const f = t => new Date(t).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' });
@@ -1313,4 +1441,16 @@
 
   // v1-Daten nach erfolgreicher Übernahme sichern
   if (!localStorage.getItem(STORAGE_KEY)) persistLocal();
+
+  // Umstellung auf die neuen Kategorien (v3): einmal Bescheid geben
+  function showMigrationNote() {
+    if (!migrationNote) return;
+    const n = migrationNote;
+    migrationNote = 0;
+    persistLocal();
+    toast(`Neue Kategorien: ${n} Rezept${n === 1 ? ' war' : 'e waren'} „Haupt & Neben“ und ${n === 1 ? 'ist' : 'sind'} jetzt Hauptgericht${n === 1 ? '' : 'e'}. Bitte kurz prüfen.`, {
+      label: 'Ansehen', fn: () => { ui.recipeFilter = 'haupt'; saveUi(); setView('rezepte'); renderRecipes(); }
+    });
+  }
+  showMigrationNote();
 })();
